@@ -15,6 +15,7 @@ class ArticleAssignment:
     language: str
     similarity_score: float | None = None
     match_type: str = "unknown"
+    scenario: str = "unspecified"
 
 
 def _pair_set(
@@ -113,6 +114,12 @@ def evaluate_assignments(
                 [item for item in items if item.language == language]
             )
             for language in sorted({item.language for item in items})
+        },
+        "by_scenario": {
+            scenario: _score(
+                [item for item in items if item.scenario == scenario]
+            )
+            for scenario in sorted({item.scenario for item in items})
         },
         "match_types": {
             match_type: len(matches)

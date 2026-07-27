@@ -65,7 +65,7 @@ def run_evaluation(path: Path) -> dict[str, object]:
     with Session(engine, expire_on_commit=False) as session:
         sources: dict[str, NewsSource] = {}
         feeds: dict[tuple[str, str], FeedSubscription] = {}
-        expected_by_database_id: dict[int, tuple[str, str]] = {}
+        expected_by_database_id: dict[int, tuple[str, str, str]] = {}
         for record in records:
             source_key = record["source_id"]
             if source_key not in sources:
@@ -115,6 +115,7 @@ def run_evaluation(path: Path) -> dict[str, object]:
             expected_by_database_id[article.id] = (
                 record["article_id"],
                 record["expected_story_id"],
+                record.get("scenario", "unspecified"),
             )
         session.commit()
         # SQLite returns timezone-naive values for DateTime columns. Expiring
@@ -126,7 +127,7 @@ def run_evaluation(path: Path) -> dict[str, object]:
         ).scalars()
         assignments = []
         for membership in memberships:
-            article_id, story_id = expected_by_database_id[
+            article_id, story_id, scenario = expected_by_database_id[
                 membership.article_id
             ]
             assignments.append(
@@ -137,6 +138,7 @@ def run_evaluation(path: Path) -> dict[str, object]:
                     language=membership.article.language,
                     similarity_score=membership.similarity_score,
                     match_type=membership.match_type,
+                    scenario=scenario,
                 )
             )
     engine.dispose()
@@ -170,12 +172,16 @@ def format_report(result: dict[str, object]) -> str:
         )
     )
     distribution = result["similarity_scores"]
-    lines.append(
-        "Fuzzy-title scores: "
-        f"count={distribution['count']}, min={distribution['min']}, "
-        f"max={distribution['max']}, mean={distribution['mean']:.3f}, "
-        f"median={distribution['median']:.3f}"
-    )
+    if distribution["count"]:
+        lines.append(
+            "Fuzzy-title scores: "
+            f"count={distribution['count']}, min={distribution['min']}, "
+            f"max={distribution['max']}, "
+            f"mean={distribution['mean']:.3f}, "
+            f"median={distribution['median']:.3f}"
+        )
+    else:
+        lines.append("Fuzzy-title scores: count=0, no fuzzy assignments")
     lines.append(
         "Fuzzy-title buckets: "
         + ", ".join(
@@ -183,6 +189,13 @@ def format_report(result: dict[str, object]) -> str:
             for bucket, count in distribution["buckets"].items()
         )
     )
+    for scenario, metrics in result.get("by_scenario", {}).items():
+        lines.append(
+            f"Scenario {scenario}: precision "
+            f"{metrics['pairwise_precision']:.3f}, recall "
+            f"{metrics['pairwise_recall']:.3f}, F1 "
+            f"{metrics['pairwise_f1']:.3f}"
+        )
     if result["error_clusters"]:
         lines.append("False-merge cluster composition:")
         for error in result["error_clusters"]:

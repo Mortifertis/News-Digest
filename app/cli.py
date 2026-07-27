@@ -163,7 +163,7 @@ def main() -> None:
     parser.add_argument(
         "--dataset",
         type=Path,
-        help="Path to a clustering golden dataset in JSON Lines format.",
+        help="Path to a clustering benchmark in JSON Lines format.",
     )
     parser.add_argument(
         "--no-reset",

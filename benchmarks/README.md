@@ -1,42 +1,34 @@
-# Clustering quality benchmark
+# Clustering benchmarks
 
-`clustering_golden.jsonl` is an offline golden dataset for measuring the
-existing clustering implementation. It contains realistic, synthetic news
-copy rather than downloaded copyrighted articles. Every line is one JSON
-object with the following required fields:
+The two offline datasets serve different purposes. Both contain synthetic
+copy, not downloaded or copyrighted articles, and neither proves production
+quality.
 
-* `article_id`: unique publication identifier;
-* `expected_story_id`: human-assigned event identifier;
-* `language`: `ru`, `en`, or `fr`;
-* `source_id` and `feed_id`: stable provenance identifiers reused by many
-  publications;
-* `title`, `summary`, `canonical_url`, and ISO-8601 `published_at`.
+* `clustering_smoke.jsonl` contains 225 deliberately near-duplicate
+  publications in Russian, English, and French. It is a pipeline regression
+  check for loading, provenance, normalization, clustering, and metrics. Its
+  perfect baseline is expected and is not evidence that the threshold works.
+* `clustering_adversarial.jsonl` contains 96 hand-designed publications. It
+  challenges the algorithm with paraphrases, recurring reports,
+  same-entity/different-event pairs, a reused live URL, 71/73-hour boundary
+  reports, lexical chains, empty summaries, short text, dates, numbers, and
+  `Live`, `Breaking`, and `Update` headline forms.
 
-The baseline has 225 publications in 45 stories, evenly divided between
-Russian, English, and French. Each story has five independently addressed
-source variants. Their URLs, titles, summaries, and resulting text hashes are
-different, so clustering cannot rely on an exact anchor. The corpus remains a
-controlled synthetic benchmark rather than evidence of production accuracy.
+Adversarial records use `scenario` to enable per-challenge metrics. Labels
+include `same_event_paraphrase`, `same_entity_different_event`,
+`reused_live_url`, `time_boundary`, `transitive_chain`, `short_text`, and
+`recurring_report`.
 
-Run the benchmark without touching the application's configured database:
+Run either corpus without touching the configured application database:
 
 ```bash
 python -m app.cli evaluate-clustering \
-    --dataset benchmarks/clustering_golden.jsonl
+    --dataset benchmarks/clustering_smoke.jsonl
+python -m app.cli evaluate-clustering \
+    --dataset benchmarks/clustering_adversarial.jsonl
 ```
 
-The runner creates a temporary in-memory database and invokes the production
-clustering service without changing its algorithm or thresholds. The metric
-module also exposes language breakdowns, match-type counts, fuzzy-only score
-distribution, and the membership of false-merge and false-split errors for
-programmatic use. Exact URL and hash scores are reported separately and do not
-pollute the fuzzy-threshold distribution.
-
-Pairwise precision and recall treat every pair of publications as a decision.
-A false merge is a predicted cluster containing more than one expected story;
-a false split is an expected story occurring in more than one predicted
-cluster. The false-merge rate is false-merge clusters divided by all predicted
-clusters. Initial acceptance targets are precision >= 0.92, recall >= 0.75,
-and false-merge rate <= 5%; the command reports measurements but deliberately
-does not enforce them as a test gate while the baseline is being established.
-CI runs it as an informational diagnostic after the required test suite.
+The runner uses in-memory SQLite and the production clustering service without
+changing its algorithm or thresholds. Reports are diagnostics, not CI quality
+gates. Inspect score distributions and error memberships before performing a
+threshold sweep; do not edit the data to manufacture an attractive F1 score.

@@ -32,4 +32,6 @@ jobs:
         continue-on-error: true
         run: |
           python -m app.cli evaluate-clustering \
-            --dataset benchmarks/clustering_golden.jsonl
+            --dataset benchmarks/clustering_smoke.jsonl
+          python -m app.cli evaluate-clustering \
+            --dataset benchmarks/clustering_adversarial.jsonl
