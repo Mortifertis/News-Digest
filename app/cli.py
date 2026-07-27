@@ -9,7 +9,12 @@ from sqlalchemy import select
 
 from app.db.models import FeedSubscription, FetchRun
 from app.db.session import SessionLocal
-from app.evaluation.runner import format_report, run_evaluation
+from app.evaluation.runner import (
+    format_report,
+    format_threshold_sweep,
+    run_evaluation,
+    run_threshold_sweep,
+)
 from app.services.cluster_service import cluster_articles
 from app.services.demo_loader import load_demo_articles, reset_article_data
 from app.services.normalizer import normalize_article_fields
@@ -166,6 +171,10 @@ def main() -> None:
         help="Path to a clustering benchmark in JSON Lines format.",
     )
     parser.add_argument(
+        "--threshold-sweep",
+        help="Comma-separated fuzzy thresholds to evaluate independently.",
+    )
+    parser.add_argument(
         "--no-reset",
         action="store_true",
         help="Do not reset article/cluster data before load-demo.",
@@ -196,8 +205,24 @@ def main() -> None:
     elif args.command == "evaluate-clustering":
         if args.dataset is None:
             parser.error("evaluate-clustering requires --dataset")
-        result = run_evaluation(args.dataset)
-        print(format_report(result))
+        if args.threshold_sweep:
+            try:
+                thresholds = [
+                    int(value)
+                    for value in args.threshold_sweep.split(",")
+                ]
+            except ValueError:
+                parser.error("--threshold-sweep must contain integers")
+            if not thresholds:
+                parser.error("--threshold-sweep cannot be empty")
+            print(
+                format_threshold_sweep(
+                    run_threshold_sweep(args.dataset, thresholds)
+                )
+            )
+        else:
+            result = run_evaluation(args.dataset)
+            print(format_report(result))
     elif args.command == "seed-all-candidates":
         with SessionLocal() as session:
             count = seed_all_candidates(session)

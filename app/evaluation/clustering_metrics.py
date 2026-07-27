@@ -53,6 +53,43 @@ def _score(assignments: list[ArticleAssignment]) -> dict[str, float | int]:
     }
 
 
+def _group_metrics(
+    assignments: list[ArticleAssignment],
+) -> dict[str, object]:
+    expected_stories = {
+        item.expected_story_id for item in assignments
+    }
+    match_types = Counter(item.match_type for item in assignments)
+    scores = [
+        item.similarity_score
+        for item in assignments
+        if item.similarity_score is not None
+        and item.match_type == "fuzzy_title"
+    ]
+    expected_groups: dict[str, set[Hashable]] = defaultdict(set)
+    predicted_groups: dict[Hashable, set[str]] = defaultdict(set)
+    for item in assignments:
+        expected_groups[item.expected_story_id].add(
+            item.predicted_cluster_id
+        )
+        predicted_groups[item.predicted_cluster_id].add(
+            item.expected_story_id
+        )
+    return {
+        "articles": len(assignments),
+        "expected_stories": len(expected_stories),
+        **_score(assignments),
+        "false_merges": sum(
+            len(stories) > 1 for stories in predicted_groups.values()
+        ),
+        "false_splits": sum(
+            len(clusters) > 1 for clusters in expected_groups.values()
+        ),
+        "match_types": dict(sorted(match_types.items())),
+        "similarity_scores": _score_distribution(scores),
+    }
+
+
 def evaluate_assignments(
     assignments: Iterable[ArticleAssignment],
 ) -> dict[str, object]:
@@ -116,7 +153,7 @@ def evaluate_assignments(
             for language in sorted({item.language for item in items})
         },
         "by_scenario": {
-            scenario: _score(
+            scenario: _group_metrics(
                 [item for item in items if item.scenario == scenario]
             )
             for scenario in sorted({item.scenario for item in items})
