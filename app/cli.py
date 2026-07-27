@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.db.models import FeedSubscription, FetchRun
 from app.db.session import SessionLocal
+from app.evaluation.runner import format_report, run_evaluation
 from app.services.cluster_service import cluster_articles
 from app.services.demo_loader import load_demo_articles, reset_article_data
 from app.services.normalizer import normalize_article_fields
@@ -160,6 +161,11 @@ def main() -> None:
     parser.add_argument("--feed-id", type=int)
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
+        "--dataset",
+        type=Path,
+        help="Path to a clustering golden dataset in JSON Lines format.",
+    )
+    parser.add_argument(
         "--no-reset",
         action="store_true",
         help="Do not reset article/cluster data before load-demo.",
@@ -187,6 +193,11 @@ def main() -> None:
         run_stats()
     elif args.command == "demo-scores":
         run_demo_scores()
+    elif args.command == "evaluate-clustering":
+        if args.dataset is None:
+            parser.error("evaluate-clustering requires --dataset")
+        result = run_evaluation(args.dataset)
+        print(format_report(result))
     elif args.command == "seed-all-candidates":
         with SessionLocal() as session:
             count = seed_all_candidates(session)
