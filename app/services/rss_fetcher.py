@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +26,8 @@ from app.services.settings_service import (
     get_bool_setting,
     get_int_setting,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -144,9 +147,26 @@ def fetch_feed(
                 with session.begin_nested():
                     saved = _save_entry(session, feed, entry)
             except IntegrityError:
+                logger.warning(
+                    "Skipping RSS entry after an integrity error: "
+                    "feed_id=%s feed_url=%r entry_id=%r title=%r",
+                    feed.id,
+                    feed.feed_url,
+                    entry.get("id") or entry.get("guid"),
+                    entry.get("title"),
+                    exc_info=True,
+                )
                 result.skipped_articles_count += 1
                 continue
             except Exception:
+                logger.exception(
+                    "Skipping RSS entry after an unexpected error: "
+                    "feed_id=%s feed_url=%r entry_id=%r title=%r",
+                    feed.id,
+                    feed.feed_url,
+                    entry.get("id") or entry.get("guid"),
+                    entry.get("title"),
+                )
                 result.skipped_articles_count += 1
                 continue
             if saved:

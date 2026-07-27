@@ -5,6 +5,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
+    AppSetting,
     Article,
     Base,
     ClusterArticle,
@@ -46,7 +47,7 @@ def session() -> Session:
 def add_article(
     session: Session,
     number: int,
-    event_time: datetime,
+    event_time: datetime | None,
     *,
     language: str = "en",
     url: str | None = None,
@@ -68,7 +69,7 @@ def add_article(
         normalized_summary=text,
         text_hash=text_hash or f"hash-{number}",
         raw_payload_json="{}",
-        created_at=created_at or event_time,
+        created_at=created_at or event_time or NOW,
     )
     session.add(article)
     session.commit()
@@ -132,6 +133,68 @@ def test_exact_url_window(
     assert cluster_articles(session) == 1
     assert memberships(session)[1].match_type == expected_type
     assert session.scalar(select(func.count(StoryCluster.id))) == cluster_count
+
+
+@pytest.mark.parametrize(
+    ("setting", "url", "text_hash"),
+    [
+        ("exact_hash_window_hours", None, "same"),
+        (
+            "exact_url_window_hours",
+            "https://example.test/shared",
+            None,
+        ),
+    ],
+)
+def test_exact_windows_are_configurable(
+    session: Session,
+    setting: str,
+    url: str | None,
+    text_hash: str | None,
+) -> None:
+    session.add(AppSetting(key=setting, value="24"))
+    session.add(
+        AppSetting(key="fuzzy_candidate_window_hours", value="24")
+    )
+    session.commit()
+    add_article(
+        session,
+        1,
+        NOW - timedelta(hours=25),
+        url=url,
+        text_hash=text_hash,
+        text="alpha " * 30,
+    )
+    cluster_articles(session)
+    add_article(
+        session,
+        2,
+        NOW,
+        url=url,
+        text_hash=text_hash,
+        text="omega " * 30,
+    )
+
+    cluster_articles(session)
+
+    assert memberships(session)[1].match_type == "new_cluster"
+    assert session.scalar(select(func.count(StoryCluster.id))) == 2
+
+
+def test_exact_matching_falls_back_to_created_at(session: Session) -> None:
+    add_article(
+        session,
+        1,
+        None,
+        text_hash="same",
+        created_at=NOW - timedelta(hours=73),
+    )
+    cluster_articles(session)
+    add_article(session, 2, None, text_hash="same", created_at=NOW)
+
+    cluster_articles(session)
+
+    assert memberships(session)[1].match_type == "new_cluster"
 
 
 def test_exact_matching_requires_same_language(session: Session) -> None:
