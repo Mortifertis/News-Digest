@@ -29,9 +29,11 @@ jobs:
         run: python -m pytest -q
 
       - name: Clustering smoke benchmark
-        run: python -m app.cli evaluate-clustering \
-          --dataset benchmarks/clustering_smoke.jsonl
+        run: |
+          python -m app.cli evaluate-clustering \
+            --dataset benchmarks/clustering_smoke.jsonl
 
       - name: Clustering adversarial benchmark
-        run: python -m app.cli evaluate-clustering \
-          --dataset benchmarks/clustering_adversarial.jsonl
+        run: |
+          python -m app.cli evaluate-clustering \
+            --dataset benchmarks/clustering_adversarial.jsonl
