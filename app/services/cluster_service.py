@@ -5,9 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.deduplicator import (
-    find_exact_cluster,
+    find_exact_match,
     find_fuzzy_cluster,
-    match_type_for_exact,
 )
 
 
@@ -20,9 +19,9 @@ def cluster_articles(session: Session) -> int:
     ).all()
     processed = 0
     for article in articles:
-        cluster = find_exact_cluster(session, article)
-        if cluster is not None:
-            match_type = match_type_for_exact(session, article)
+        exact = find_exact_match(session, article)
+        if exact is not None:
+            cluster, match_type = exact
             score = 100.0
         else:
             fuzzy = find_fuzzy_cluster(session, article)

@@ -172,6 +172,61 @@ def test_entry_failure_does_not_rollback_other_entries(monkeypatch):
         assert refreshed.last_skipped_articles_count == 1
 
 
+def test_integrity_error_does_not_rollback_other_entries(monkeypatch):
+    xml = """
+    <rss version="2.0"><channel><title>Test</title>
+    <item><title>A</title><link>https://example.test/a</link>
+    <guid>a</guid></item>
+    <item><title>B</title><link>https://example.test/b</link>
+    <guid>b</guid></item>
+    <item><title>C</title><link>https://example.test/c</link>
+    <guid>c</guid></item>
+    </channel></rss>
+    """
+
+    class ThreeEntryClient:
+        def get(self, url):
+            return FakeResponse(content=xml.encode())
+
+    from app.services import rss_fetcher
+
+    original_save_entry = rss_fetcher._save_entry
+
+    def duplicate_external_id(session, feed, entry):
+        if entry.get("id") == "b":
+            article = Article(
+                source_id=feed.source_id,
+                feed_id=feed.id,
+                external_id="a",
+                title="Duplicate",
+                summary="",
+                canonical_url="https://example.test/duplicate",
+                language=feed.language,
+                normalized_title="duplicate",
+                normalized_summary="",
+                text_hash="duplicate",
+                raw_payload_json="{}",
+            )
+            session.add(article)
+            session.flush()
+            raise AssertionError("Expected an IntegrityError")
+        return original_save_entry(session, feed, entry)
+
+    monkeypatch.setattr(
+        rss_fetcher,
+        "_save_entry",
+        duplicate_external_id,
+    )
+    with session_factory() as session:
+        feed = add_feed(session)
+        result = fetch_feed(session, ThreeEntryClient(), feed)
+
+        assert result.status == "success"
+        assert result.new_articles_count == 2
+        assert result.skipped_articles_count == 1
+        assert set(session.scalars(select(Article.external_id))) == {"a", "c"}
+
+
 def test_fetch_with_one_success_and_one_failure_is_partial(monkeypatch):
     monkeypatch.setattr("app.services.rss_fetcher.httpx.Client", FakeClient)
     with session_factory() as session:

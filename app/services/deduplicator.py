@@ -50,10 +50,10 @@ def _exact_duplicate_query(
     )
 
 
-def _find_exact_duplicate(
+def find_exact_match(
     session: Session, article: Article
-) -> tuple[Article | None, str | None]:
-    duplicate = session.scalar(
+) -> tuple[StoryCluster, str] | None:
+    cluster = session.scalar(
         _exact_duplicate_query(
             session,
             article,
@@ -62,14 +62,16 @@ def _find_exact_duplicate(
             window_setting="exact_url_window_hours",
             default_window=720,
         )
+        .with_only_columns(StoryCluster)
+        .join(StoryCluster, StoryCluster.id == ClusterArticle.cluster_id)
     )
-    if duplicate is not None:
-        return duplicate, "exact_url"
+    if cluster is not None:
+        return cluster, "exact_url"
 
     min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
     if len(article_text(article)) < min_length:
-        return None, None
-    duplicate = session.scalar(
+        return None
+    cluster = session.scalar(
         _exact_duplicate_query(
             session,
             article,
@@ -78,23 +80,12 @@ def _find_exact_duplicate(
             window_setting="exact_hash_window_hours",
             default_window=72,
         )
+        .with_only_columns(StoryCluster)
+        .join(StoryCluster, StoryCluster.id == ClusterArticle.cluster_id)
     )
-    if duplicate is None:
-        return None, None
-    return duplicate, "exact_hash"
-
-
-def find_exact_cluster(
-    session: Session, article: Article
-) -> StoryCluster | None:
-    duplicate, _ = _find_exact_duplicate(session, article)
-    if duplicate is None:
+    if cluster is None:
         return None
-    return session.scalar(
-        select(StoryCluster)
-        .join(ClusterArticle)
-        .where(ClusterArticle.article_id == duplicate.id)
-    )
+    return cluster, "exact_hash"
 
 
 def _candidate_clusters(
@@ -183,10 +174,3 @@ def find_fuzzy_cluster(
     if best_cluster is None or best_score < threshold:
         return None
     return best_cluster, best_score
-
-
-def match_type_for_exact(session: Session, article: Article) -> str:
-    _, match_type = _find_exact_duplicate(session, article)
-    if match_type is None:
-        raise ValueError("Article has no exact match")
-    return match_type
