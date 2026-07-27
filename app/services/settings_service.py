@@ -80,6 +80,22 @@ SETTING_SPECS = (
         ("24", "48", "72", "168"),
     ),
     SettingSpec(
+        "exact_hash_window_hours",
+        "Clustering",
+        "Exact hash window",
+        "72",
+        min_value=1,
+        max_value=8760,
+    ),
+    SettingSpec(
+        "exact_url_window_hours",
+        "Clustering",
+        "Exact URL window",
+        "720",
+        min_value=1,
+        max_value=8760,
+    ),
+    SettingSpec(
         "min_text_length_for_fuzzy",
         "Clustering",
         "Minimum fuzzy text length",
