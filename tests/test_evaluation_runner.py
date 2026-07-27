@@ -1,6 +1,6 @@
 import json
 
-from app.evaluation.runner import run_evaluation
+from app.evaluation.runner import format_report, run_evaluation
 
 
 def test_runner_exercises_production_clustering(tmp_path) -> None:
@@ -90,3 +90,32 @@ def test_runner_exercises_production_clustering(tmp_path) -> None:
         "fuzzy_title": 1,
         "new_cluster": 4,
     }
+
+
+def test_format_report_handles_no_fuzzy_assignments() -> None:
+    result = {
+        "articles": 1,
+        "expected_stories": 1,
+        "predicted_clusters": 1,
+        "pairwise_precision": 1.0,
+        "pairwise_recall": 1.0,
+        "pairwise_f1": 1.0,
+        "false_merges": 0,
+        "false_splits": 0,
+        "false_merge_rate": 0.0,
+        "by_language": {},
+        "by_scenario": {},
+        "match_types": {"new_cluster": 1},
+        "similarity_scores": {
+            "count": 0,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "median": None,
+            "buckets": {},
+        },
+        "error_clusters": [],
+        "split_stories": [],
+    }
+
+    assert "count=0, no fuzzy assignments" in format_report(result)

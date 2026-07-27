@@ -192,7 +192,7 @@ CI запускает те же проверки в GitHub Actions: `.github/wor
 
 ```bash
 python -m app.cli evaluate-clustering \
-    --dataset benchmarks/clustering_golden.jsonl
+    --dataset benchmarks/clustering_smoke.jsonl
 ```
 
 Отчёт разделяет `new_cluster`, `exact_url`, `exact_hash` и `fuzzy_title`, а

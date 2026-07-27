@@ -16,6 +16,7 @@ def assignment(
     language: str = "en",
     score: float = 90.0,
     match_type: str = "fuzzy_title",
+    scenario: str = "unspecified",
 ) -> ArticleAssignment:
     return ArticleAssignment(
         article_id,
@@ -24,6 +25,7 @@ def assignment(
         language,
         score,
         match_type,
+        scenario,
     )
 
 
@@ -67,6 +69,17 @@ def test_metrics_are_broken_down_by_language() -> None:
     assert result["by_language"]["fr"]["pairwise_recall"] == 0.0
     assert result["similarity_scores"]["count"] == 4
     assert result["match_types"] == {"fuzzy_title": 4}
+
+
+def test_metrics_are_broken_down_by_scenario() -> None:
+    items = [
+        assignment("a", "one", "x", scenario="short_text"),
+        assignment("b", "one", "y", scenario="short_text"),
+    ]
+
+    assert evaluate_assignments(items)["by_scenario"]["short_text"][
+        "pairwise_recall"
+    ] == 0.0
 
 
 def test_score_distributions_separate_exact_and_fuzzy_matches() -> None:
