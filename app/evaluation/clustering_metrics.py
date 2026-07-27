@@ -14,6 +14,7 @@ class ArticleAssignment:
     predicted_cluster_id: Hashable
     language: str
     similarity_score: float | None = None
+    match_type: str = "unknown"
 
 
 def _pair_set(
@@ -81,11 +82,20 @@ def evaluate_assignments(
         for story_id, clusters in expected_to_predicted.items()
         if len(clusters) > 1
     }
-    scores = [
-        item.similarity_score
-        for item in items
-        if item.similarity_score is not None
-    ]
+    assignments_by_match_type = {
+        match_type: [item for item in items if item.match_type == match_type]
+        for match_type in sorted({item.match_type for item in items})
+    }
+    score_distributions = {
+        match_type: _score_distribution(
+            [
+                item.similarity_score
+                for item in matches
+                if item.similarity_score is not None
+            ]
+        )
+        for match_type, matches in assignments_by_match_type.items()
+    }
     result: dict[str, object] = {
         "articles": len(items),
         "expected_stories": len(expected_to_predicted),
@@ -104,7 +114,14 @@ def evaluate_assignments(
             )
             for language in sorted({item.language for item in items})
         },
-        "similarity_scores": _score_distribution(scores),
+        "match_types": {
+            match_type: len(matches)
+            for match_type, matches in assignments_by_match_type.items()
+        },
+        "similarity_scores": score_distributions.get(
+            "fuzzy_title", _score_distribution([])
+        ),
+        "score_distributions": score_distributions,
         "error_clusters": [
             {
                 "predicted_cluster_id": str(cluster_id),

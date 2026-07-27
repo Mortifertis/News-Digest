@@ -27,3 +27,9 @@ jobs:
 
       - name: Pytest
         run: python -m pytest -q
+
+      - name: Clustering benchmark (informational)
+        continue-on-error: true
+        run: |
+          python -m app.cli evaluate-clustering \
+            --dataset benchmarks/clustering_golden.jsonl

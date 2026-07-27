@@ -41,6 +41,8 @@ def test_evaluate_clustering_command(monkeypatch, capsys, tmp_path) -> None:
             "median": 95.0,
             "buckets": {"90-99": 1, "100": 1},
         },
+        "match_types": {"fuzzy_title": 2},
+        "score_distributions": {},
         "error_clusters": [],
         "split_stories": [],
     }

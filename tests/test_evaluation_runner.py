@@ -1,0 +1,92 @@
+import json
+
+from app.evaluation.runner import run_evaluation
+
+
+def test_runner_exercises_production_clustering(tmp_path) -> None:
+    common = {
+        "language": "en",
+        "source_id": "wire-one",
+        "feed_id": "top-news",
+    }
+    records = [
+        {
+            **common,
+            "article_id": "correct-1",
+            "expected_story_id": "correct",
+            "title": "Council approves a new riverside flood barrier",
+            "summary": "Councillors backed the flood barrier after engineers "
+            "completed a review of the riverside construction plan.",
+            "canonical_url": "https://one.invalid/barrier-plan",
+            "published_at": "2026-07-20T09:00:00Z",
+        },
+        {
+            **common,
+            "source_id": "daily-two",
+            "article_id": "correct-2",
+            "expected_story_id": "correct",
+            "title": "Riverside flood barrier wins council approval",
+            "summary": "The flood defence plan was approved by councillors "
+            "following an engineering review of the riverside project.",
+            "canonical_url": "https://two.invalid/council-vote",
+            "published_at": "2026-07-20T10:00:00Z",
+        },
+        {
+            **common,
+            "article_id": "merge-1",
+            "expected_story_id": "harbour-east",
+            "title": "Fire closes the eastern harbour cargo terminal",
+            "summary": "Fire crews closed the eastern harbour terminal while "
+            "they tackled a blaze beside the main cargo warehouse.",
+            "canonical_url": "https://one.invalid/east-fire",
+            "published_at": "2026-07-21T09:00:00Z",
+        },
+        {
+            **common,
+            "source_id": "daily-two",
+            "article_id": "merge-2",
+            "expected_story_id": "harbour-west",
+            "title": "Fire closes the eastern harbour cargo terminal",
+            "summary": "Fire crews closed the eastern harbour terminal while "
+            "they tackled a blaze beside the main cargo warehouse.",
+            "canonical_url": "https://two.invalid/west-fire",
+            "published_at": "2026-07-21T11:00:00Z",
+        },
+        {
+            **common,
+            "article_id": "split-1",
+            "expected_story_id": "court-case",
+            "title": "Court resumes hearing in the long-running rail case",
+            "summary": "Judges resumed the rail contract hearing and heard "
+            "evidence from the former procurement director on Monday.",
+            "canonical_url": "https://one.invalid/rail-hearing-one",
+            "published_at": "2026-07-10T09:00:00Z",
+        },
+        {
+            **common,
+            "source_id": "daily-two",
+            "article_id": "split-2",
+            "expected_story_id": "court-case",
+            "title": "Court resumes hearing in the long-running rail case",
+            "summary": "Judges resumed the rail contract hearing and heard "
+            "evidence from the former procurement director on Monday.",
+            "canonical_url": "https://two.invalid/rail-hearing-two",
+            "published_at": "2026-07-13T10:00:00Z",
+        },
+    ]
+    path = tmp_path / "integration.jsonl"
+    path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+    result = run_evaluation(path)
+
+    assert result["articles"] == 6
+    assert result["false_merges"] == 1
+    assert result["false_splits"] == 1
+    assert result["match_types"] == {
+        "exact_hash": 1,
+        "fuzzy_title": 1,
+        "new_cluster": 4,
+    }
