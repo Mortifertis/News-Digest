@@ -45,7 +45,7 @@ def cluster_articles(session: Session) -> int:
                 session.add(cluster)
                 session.flush()
                 score = 100.0
-                match_type = "exact_hash"
+                match_type = "new_cluster"
         seen_at = (
             article.published_at or article.created_at or datetime.now(UTC)
         )

@@ -1,8 +1,9 @@
 from datetime import UTC, datetime, timedelta
 
 from rapidfuzz import fuzz
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.settings_service import get_int_setting
@@ -12,20 +13,81 @@ def article_text(article: Article) -> str:
     return f"{article.normalized_title} {article.normalized_summary}".strip()
 
 
-def find_exact_cluster(
-    session: Session, article: Article
-) -> StoryCluster | None:
-    duplicate = session.scalar(
+def article_event_time(article: Article) -> datetime:
+    """Return the time at which an article's reported event occurred."""
+    return article.published_at or article.created_at or datetime.now(UTC)
+
+
+def article_event_time_expression() -> ColumnElement[datetime]:
+    """Build the database expression equivalent of ``article_event_time``."""
+    return func.coalesce(Article.published_at, Article.created_at)
+
+
+def _exact_duplicate_query(
+    session: Session,
+    article: Article,
+    *,
+    field: ColumnElement[str],
+    value: str,
+    window_setting: str,
+    default_window: int,
+):
+    event_time = article_event_time(article)
+    window = timedelta(
+        hours=get_int_setting(session, window_setting, default_window)
+    )
+    candidate_time = article_event_time_expression()
+    return (
         select(Article)
         .join(ClusterArticle, ClusterArticle.article_id == Article.id)
         .where(Article.id != article.id)
-        .where(
-            (Article.canonical_url == article.canonical_url)
-            | (Article.text_hash == article.text_hash)
-        )
-        .order_by(Article.id)
+        .where(Article.language == article.language)
+        .where(field == value)
+        .where(candidate_time >= event_time - window)
+        .where(candidate_time <= event_time + window)
+        .order_by(candidate_time.desc(), Article.id)
         .limit(1)
     )
+
+
+def _find_exact_duplicate(
+    session: Session, article: Article
+) -> tuple[Article | None, str | None]:
+    duplicate = session.scalar(
+        _exact_duplicate_query(
+            session,
+            article,
+            field=Article.canonical_url,
+            value=article.canonical_url,
+            window_setting="exact_url_window_hours",
+            default_window=720,
+        )
+    )
+    if duplicate is not None:
+        return duplicate, "exact_url"
+
+    min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
+    if len(article_text(article)) < min_length:
+        return None, None
+    duplicate = session.scalar(
+        _exact_duplicate_query(
+            session,
+            article,
+            field=Article.text_hash,
+            value=article.text_hash,
+            window_setting="exact_hash_window_hours",
+            default_window=72,
+        )
+    )
+    if duplicate is None:
+        return None, None
+    return duplicate, "exact_hash"
+
+
+def find_exact_cluster(
+    session: Session, article: Article
+) -> StoryCluster | None:
+    duplicate, _ = _find_exact_duplicate(session, article)
     if duplicate is None:
         return None
     return session.scalar(
@@ -36,7 +98,10 @@ def find_exact_cluster(
 
 
 def _candidate_clusters(
-    session: Session, article: Article, since: datetime
+    session: Session,
+    article: Article,
+    since: datetime,
+    until: datetime,
 ) -> list[StoryCluster]:
     return list(
         session.scalars(
@@ -45,7 +110,8 @@ def _candidate_clusters(
             .join(Article, Article.id == ClusterArticle.article_id)
             .where(Article.id != article.id)
             .where(Article.language == article.language)
-            .where(Article.created_at >= since)
+            .where(article_event_time_expression() >= since)
+            .where(article_event_time_expression() <= until)
             .order_by(StoryCluster.id)
             .distinct()
         )
@@ -53,7 +119,11 @@ def _candidate_clusters(
 
 
 def _cluster_articles(
-    session: Session, cluster: StoryCluster, article: Article, since: datetime
+    session: Session,
+    cluster: StoryCluster,
+    article: Article,
+    since: datetime,
+    until: datetime,
 ) -> list[Article]:
     return list(
         session.scalars(
@@ -62,7 +132,8 @@ def _cluster_articles(
             .where(ClusterArticle.cluster_id == cluster.id)
             .where(Article.id != article.id)
             .where(Article.language == article.language)
-            .where(Article.created_at >= since)
+            .where(article_event_time_expression() >= since)
+            .where(article_event_time_expression() <= until)
             .order_by(Article.id)
         )
     )
@@ -72,7 +143,9 @@ def find_fuzzy_cluster(
     session: Session, article: Article
 ) -> tuple[StoryCluster, float] | None:
     window_hours = get_int_setting(session, "fuzzy_candidate_window_hours", 72)
-    since = datetime.now(UTC) - timedelta(hours=window_hours)
+    event_time = article_event_time(article)
+    since = event_time - timedelta(hours=window_hours)
+    until = event_time + timedelta(hours=window_hours)
     best_cluster = None
     best_score = 0.0
     new_text = article_text(article)
@@ -80,9 +153,11 @@ def find_fuzzy_cluster(
     if len(new_text) < min_length:
         return None
 
-    for cluster in _candidate_clusters(session, article, since):
+    for cluster in _candidate_clusters(session, article, since, until):
         cluster_best_score = 0.0
-        for candidate in _cluster_articles(session, cluster, article, since):
+        for candidate in _cluster_articles(
+            session, cluster, article, since, until
+        ):
             candidate_text = article_text(candidate)
             if len(candidate_text) < min_length:
                 continue
@@ -111,10 +186,7 @@ def find_fuzzy_cluster(
 
 
 def match_type_for_exact(session: Session, article: Article) -> str:
-    url_exists = session.scalar(
-        select(Article.id).where(
-            Article.id != article.id,
-            Article.canonical_url == article.canonical_url,
-        )
-    )
-    return "exact_url" if url_exists else "exact_hash"
+    _, match_type = _find_exact_duplicate(session, article)
+    if match_type is None:
+        raise ValueError("Article has no exact match")
+    return match_type

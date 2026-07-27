@@ -170,7 +170,6 @@ def main() -> None:
     elif args.command == "cluster":
         count = run_cluster()
         print(f"Clustered {count} articles.")
-        print(f"Clustered {run_cluster()} articles.")
     elif args.command == "stats":
         run_stats()
     elif args.command in {"reset-data", "clear-articles"}:

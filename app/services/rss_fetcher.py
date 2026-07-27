@@ -9,6 +9,7 @@ from email.utils import parsedate_to_datetime
 import feedparser
 import httpx
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import (
@@ -133,10 +134,22 @@ def fetch_feed(
             parsed.entries[:max_entries] if max_entries else parsed.entries
         )
         result.entries_count = len(entries)
+        if parsed.bozo and not entries:
+            message = f"Feed could not be parsed: {parsed.bozo_exception}"
+            raise ValueError(message)
         if parsed.bozo:
             result.error = f"Feed parse warning: {parsed.bozo_exception}"
         for entry in entries:
-            if _save_entry(session, feed, entry):
+            try:
+                with session.begin_nested():
+                    saved = _save_entry(session, feed, entry)
+            except IntegrityError:
+                result.skipped_articles_count += 1
+                continue
+            except Exception:
+                result.skipped_articles_count += 1
+                continue
+            if saved:
                 result.new_articles_count += 1
             else:
                 result.skipped_articles_count += 1
