@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Hashable, Iterable
+from dataclasses import dataclass
+from itertools import combinations
+from statistics import mean, median
+
+
+@dataclass(frozen=True)
+class ArticleAssignment:
+    article_id: str
+    expected_story_id: str
+    predicted_cluster_id: Hashable
+    language: str
+    similarity_score: float | None = None
+
+
+def _pair_set(
+    assignments: Iterable[ArticleAssignment], attribute: str
+) -> set[tuple[str, str]]:
+    groups: dict[Hashable, list[str]] = defaultdict(list)
+    for assignment in assignments:
+        groups[getattr(assignment, attribute)].append(assignment.article_id)
+    return {
+        tuple(sorted(pair))
+        for members in groups.values()
+        for pair in combinations(members, 2)
+    }
+
+
+def _score(assignments: list[ArticleAssignment]) -> dict[str, float | int]:
+    expected_pairs = _pair_set(assignments, "expected_story_id")
+    predicted_pairs = _pair_set(assignments, "predicted_cluster_id")
+    true_pairs = expected_pairs & predicted_pairs
+    precision = (
+        len(true_pairs) / len(predicted_pairs) if predicted_pairs else 1.0
+    )
+    recall = len(true_pairs) / len(expected_pairs) if expected_pairs else 1.0
+    f1 = (
+        2 * precision * recall / (precision + recall)
+        if precision + recall
+        else 0.0
+    )
+    return {
+        "pairwise_precision": precision,
+        "pairwise_recall": recall,
+        "pairwise_f1": f1,
+        "expected_pairs": len(expected_pairs),
+        "predicted_pairs": len(predicted_pairs),
+    }
+
+
+def evaluate_assignments(
+    assignments: Iterable[ArticleAssignment],
+) -> dict[str, object]:
+    items = list(assignments)
+    article_ids = [item.article_id for item in items]
+    if len(article_ids) != len(set(article_ids)):
+        raise ValueError("article_id values must be unique")
+
+    expected_to_predicted: dict[str, set[Hashable]] = defaultdict(set)
+    predicted_to_expected: dict[Hashable, set[str]] = defaultdict(set)
+    predicted_members: dict[Hashable, list[str]] = defaultdict(list)
+    for item in items:
+        expected_to_predicted[item.expected_story_id].add(
+            item.predicted_cluster_id
+        )
+        predicted_to_expected[item.predicted_cluster_id].add(
+            item.expected_story_id
+        )
+        predicted_members[item.predicted_cluster_id].append(item.article_id)
+
+    false_merge_ids = {
+        cluster_id
+        for cluster_id, stories in predicted_to_expected.items()
+        if len(stories) > 1
+    }
+    false_split_ids = {
+        story_id
+        for story_id, clusters in expected_to_predicted.items()
+        if len(clusters) > 1
+    }
+    scores = [
+        item.similarity_score
+        for item in items
+        if item.similarity_score is not None
+    ]
+    result: dict[str, object] = {
+        "articles": len(items),
+        "expected_stories": len(expected_to_predicted),
+        "predicted_clusters": len(predicted_to_expected),
+        **_score(items),
+        "false_merges": len(false_merge_ids),
+        "false_splits": len(false_split_ids),
+        "false_merge_rate": (
+            len(false_merge_ids) / len(predicted_to_expected)
+            if predicted_to_expected
+            else 0.0
+        ),
+        "by_language": {
+            language: _score(
+                [item for item in items if item.language == language]
+            )
+            for language in sorted({item.language for item in items})
+        },
+        "similarity_scores": _score_distribution(scores),
+        "error_clusters": [
+            {
+                "predicted_cluster_id": str(cluster_id),
+                "size": len(predicted_members[cluster_id]),
+                "article_ids": sorted(predicted_members[cluster_id]),
+                "expected_story_ids": sorted(
+                    predicted_to_expected[cluster_id]
+                ),
+            }
+            for cluster_id in sorted(false_merge_ids, key=str)
+        ],
+        "split_stories": [
+            {
+                "expected_story_id": story_id,
+                "predicted_cluster_ids": sorted(
+                    map(str, expected_to_predicted[story_id])
+                ),
+            }
+            for story_id in sorted(false_split_ids)
+        ],
+    }
+    return result
+
+
+def _score_distribution(scores: list[float]) -> dict[str, object]:
+    buckets = Counter(
+        "100"
+        if score == 100
+        else f"{int(score // 10) * 10}-{int(score // 10) * 10 + 9}"
+        for score in scores
+    )
+    return {
+        "count": len(scores),
+        "min": min(scores) if scores else None,
+        "max": max(scores) if scores else None,
+        "mean": mean(scores) if scores else None,
+        "median": median(scores) if scores else None,
+        "buckets": dict(sorted(buckets.items())),
+    }
