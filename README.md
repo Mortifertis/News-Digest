@@ -185,6 +185,23 @@ python -m ruff check app tests
 
 CI запускает те же проверки в GitHub Actions: `.github/workflows/ci.yml`.
 
+## Benchmark кластеризации
+
+Офлайн-набор из 225 синтетических публикаций позволяет прогнать реальную
+цепочку JSONL → временная SQLite → production clustering → pairwise metrics:
+
+```bash
+python -m app.cli evaluate-clustering \
+    --dataset benchmarks/clustering_golden.jsonl
+```
+
+Отчёт разделяет `new_cluster`, `exact_url`, `exact_hash` и `fuzzy_title`, а
+распределение similarity score рассчитывает только для fuzzy-сопоставлений.
+Benchmark выполняется в CI информационно и пока не блокирует изменения по
+пороговым значениям. Это контролируемый synthetic baseline, а не доказанная
+оценка качества на реальном новостном потоке. Формат и ограничения описаны в
+`benchmarks/README.md`.
+
 ## Ограничения
 
 - Только SQLite; PostgreSQL и миграции пока намеренно не добавлены.
@@ -202,4 +219,4 @@ CI запускает те же проверки в GitHub Actions: `.github/wor
 - Добавить Alembic перед активным развитием схемы БД.
 - Подготовить PostgreSQL и Docker только после стабилизации локального
   прототипа.
-- Расширить диагностику качества кластеризации.
+- Собрать вручную размеченную выборку из реальных RSS-заголовков и лидов.

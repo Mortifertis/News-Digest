@@ -30,6 +30,8 @@ REQUIRED_FIELDS = {
     "summary",
     "canonical_url",
     "published_at",
+    "source_id",
+    "feed_id",
 }
 
 
@@ -61,34 +63,45 @@ def run_evaluation(path: Path) -> dict[str, object]:
     )
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
-        source = NewsSource(
-            name="golden-dataset",
-            language="multi",
-            display_name="Golden dataset",
-            country="test",
-            homepage_url="https://benchmark.invalid",
-        )
-        session.add(source)
-        session.flush()
+        sources: dict[str, NewsSource] = {}
+        feeds: dict[tuple[str, str], FeedSubscription] = {}
         expected_by_database_id: dict[int, tuple[str, str]] = {}
-        for index, record in enumerate(records):
-            feed = FeedSubscription(
-                source_id=source.id,
-                title=f"benchmark-{index}",
-                feed_url=f"https://benchmark.invalid/feed/{index}",
-                category="benchmark",
-                language=record["language"],
-            )
-            session.add(feed)
-            session.flush()
+        for record in records:
+            source_key = record["source_id"]
+            if source_key not in sources:
+                source = NewsSource(
+                    name=source_key,
+                    language=record["language"],
+                    display_name=source_key.replace("-", " ").title(),
+                    country="benchmark",
+                    homepage_url=f"https://{source_key}.benchmark.invalid",
+                )
+                session.add(source)
+                session.flush()
+                sources[source_key] = source
+            feed_key = (source_key, record["feed_id"])
+            if feed_key not in feeds:
+                feed = FeedSubscription(
+                    source_id=sources[source_key].id,
+                    title=record["feed_id"],
+                    feed_url=(
+                        "https://benchmark.invalid/feeds/"
+                        f"{source_key}/{record['feed_id']}"
+                    ),
+                    category="benchmark",
+                    language=record["language"],
+                )
+                session.add(feed)
+                session.flush()
+                feeds[feed_key] = feed
             fields = normalize_article_fields(
                 record["title"],
                 record["summary"],
                 record["canonical_url"],
             )
             article = Article(
-                source_id=source.id,
-                feed_id=feed.id,
+                source_id=sources[source_key].id,
+                feed_id=feeds[feed_key].id,
                 external_id=record["article_id"],
                 published_at=datetime.fromisoformat(
                     record["published_at"].replace("Z", "+00:00")
@@ -123,6 +136,7 @@ def run_evaluation(path: Path) -> dict[str, object]:
                     predicted_cluster_id=membership.cluster_id,
                     language=membership.article.language,
                     similarity_score=membership.similarity_score,
+                    match_type=membership.match_type,
                 )
             )
     engine.dispose()
@@ -148,15 +162,22 @@ def format_report(result: dict[str, object]) -> str:
             f"{metrics['pairwise_recall']:.3f}, F1 "
             f"{metrics['pairwise_f1']:.3f}"
         )
+    lines.append(
+        "Match types: "
+        + ", ".join(
+            f"{match_type}={count}"
+            for match_type, count in result["match_types"].items()
+        )
+    )
     distribution = result["similarity_scores"]
     lines.append(
-        "Similarity scores: "
+        "Fuzzy-title scores: "
         f"count={distribution['count']}, min={distribution['min']}, "
         f"max={distribution['max']}, mean={distribution['mean']:.3f}, "
         f"median={distribution['median']:.3f}"
     )
     lines.append(
-        "Similarity buckets: "
+        "Fuzzy-title buckets: "
         + ", ".join(
             f"{bucket}={count}"
             for bucket, count in distribution["buckets"].items()

@@ -15,6 +15,7 @@ def assignment(
     predicted: str,
     language: str = "en",
     score: float = 90.0,
+    match_type: str = "fuzzy_title",
 ) -> ArticleAssignment:
     return ArticleAssignment(
         article_id,
@@ -22,6 +23,7 @@ def assignment(
         predicted,
         language,
         score,
+        match_type,
     )
 
 
@@ -64,6 +66,26 @@ def test_metrics_are_broken_down_by_language() -> None:
     assert result["by_language"]["en"]["pairwise_recall"] == 1.0
     assert result["by_language"]["fr"]["pairwise_recall"] == 0.0
     assert result["similarity_scores"]["count"] == 4
+    assert result["match_types"] == {"fuzzy_title": 4}
+
+
+def test_score_distributions_separate_exact_and_fuzzy_matches() -> None:
+    result = evaluate_assignments(
+        [
+            assignment("a", "one", "x", score=100, match_type="new_cluster"),
+            assignment("b", "one", "x", score=100, match_type="exact_url"),
+            assignment("c", "one", "x", score=87, match_type="fuzzy_title"),
+        ]
+    )
+
+    assert result["match_types"] == {
+        "exact_url": 1,
+        "fuzzy_title": 1,
+        "new_cluster": 1,
+    }
+    assert result["similarity_scores"]["count"] == 1
+    assert result["similarity_scores"]["mean"] == 87
+    assert result["score_distributions"]["exact_url"]["mean"] == 100
 
 
 def test_duplicate_article_ids_are_rejected() -> None:
