@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from rapidfuzz import fuzz
@@ -7,6 +8,18 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.settings_service import get_int_setting
+
+
+@dataclass(frozen=True)
+class FuzzyCandidate:
+    cluster: StoryCluster
+    article: Article
+    title_score: float
+    full_text_score: float
+
+    @property
+    def final_score(self) -> float:
+        return max(self.title_score, self.full_text_score)
 
 
 def article_text(article: Article) -> str:
@@ -130,47 +143,67 @@ def _cluster_articles(
     )
 
 
-def find_fuzzy_cluster(
+def find_best_fuzzy_candidate(
     session: Session, article: Article
-) -> tuple[StoryCluster, float] | None:
+) -> FuzzyCandidate | None:
     window_hours = get_int_setting(session, "fuzzy_candidate_window_hours", 72)
     event_time = article_event_time(article)
     since = event_time - timedelta(hours=window_hours)
     until = event_time + timedelta(hours=window_hours)
-    best_cluster = None
-    best_score = 0.0
+    best_candidate = None
     new_text = article_text(article)
     min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
     if len(new_text) < min_length:
         return None
 
     for cluster in _candidate_clusters(session, article, since, until):
-        cluster_best_score = 0.0
         for candidate in _cluster_articles(
             session, cluster, article, since, until
         ):
             candidate_text = article_text(candidate)
             if len(candidate_text) < min_length:
                 continue
-            score = max(
-                float(fuzz.token_set_ratio(new_text, candidate_text)),
-                float(
-                    fuzz.token_set_ratio(
-                        article.normalized_title,
-                        candidate.normalized_title,
-                    )
-                ),
+            full_text_score = float(
+                fuzz.token_set_ratio(new_text, candidate_text)
             )
-            cluster_best_score = max(cluster_best_score, score)
-        if cluster_best_score > best_score:
-            best_cluster = cluster
-            best_score = cluster_best_score
+            title_score = float(
+                fuzz.token_set_ratio(
+                    article.normalized_title,
+                    candidate.normalized_title,
+                )
+            )
+            current = FuzzyCandidate(
+                cluster=cluster,
+                article=candidate,
+                title_score=title_score,
+                full_text_score=full_text_score,
+            )
+            if (
+                best_candidate is None
+                or current.final_score > best_candidate.final_score
+            ):
+                best_candidate = current
+    return best_candidate
 
-    threshold = get_int_setting(
+
+def fuzzy_threshold(session: Session, article: Article) -> int:
+    return get_int_setting(
         session,
         f"fuzzy_threshold_{article.language}",
         get_int_setting(session, "fuzzy_threshold_default", 82),
     )
-    if best_cluster is None or best_score < threshold:
+
+
+def decide_fuzzy_match(
+    candidate: FuzzyCandidate | None, threshold: int
+) -> tuple[StoryCluster, float] | None:
+    if candidate is None or candidate.final_score < threshold:
         return None
-    return best_cluster, best_score
+    return candidate.cluster, candidate.final_score
+
+
+def find_fuzzy_cluster(
+    session: Session, article: Article
+) -> tuple[StoryCluster, float] | None:
+    candidate = find_best_fuzzy_candidate(session, article)
+    return decide_fuzzy_match(candidate, fuzzy_threshold(session, article))

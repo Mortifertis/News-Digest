@@ -21,6 +21,7 @@ from app.evaluation.clustering_metrics import (
 )
 from app.services.cluster_service import cluster_articles
 from app.services.normalizer import normalize_article_fields
+from app.services.settings_service import set_setting
 
 REQUIRED_FIELDS = {
     "article_id",
@@ -54,7 +55,9 @@ def load_dataset(path: Path) -> list[dict[str, str]]:
     return records
 
 
-def run_evaluation(path: Path) -> dict[str, object]:
+def run_evaluation(
+    path: Path, threshold: int | None = None
+) -> dict[str, object]:
     records = load_dataset(path)
     engine = create_engine(
         "sqlite://",
@@ -63,6 +66,8 @@ def run_evaluation(path: Path) -> dict[str, object]:
     )
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
+        if threshold is not None:
+            set_setting(session, "fuzzy_threshold_default", str(threshold))
         sources: dict[str, NewsSource] = {}
         feeds: dict[tuple[str, str], FeedSubscription] = {}
         expected_by_database_id: dict[int, tuple[str, str, str]] = {}
@@ -121,7 +126,8 @@ def run_evaluation(path: Path) -> dict[str, object]:
         # SQLite returns timezone-naive values for DateTime columns. Expiring
         # inserted objects keeps all timestamps consistent with queried rows.
         session.expire_all()
-        cluster_articles(session)
+        decision_traces: list[dict[str, object]] = []
+        cluster_articles(session, decision_traces=decision_traces)
         memberships = session.execute(
             select(ClusterArticle).order_by(ClusterArticle.article_id)
         ).scalars()
@@ -142,7 +148,35 @@ def run_evaluation(path: Path) -> dict[str, object]:
                 )
             )
     engine.dispose()
-    return evaluate_assignments(assignments)
+    result = evaluate_assignments(assignments)
+    result["decision_traces"] = decision_traces
+    return result
+
+
+def run_threshold_sweep(
+    path: Path, thresholds: list[int]
+) -> list[dict[str, object]]:
+    results = []
+    for threshold in thresholds:
+        metrics = run_evaluation(path, threshold=threshold)
+        results.append({"threshold": threshold, **metrics})
+    return results
+
+
+def format_threshold_sweep(results: list[dict[str, object]]) -> str:
+    lines = [
+        "Threshold  Precision  Recall  F1     False merges  False splits"
+    ]
+    for result in results:
+        lines.append(
+            f"{result['threshold']:<10} "
+            f"{result['pairwise_precision']:<10.3f} "
+            f"{result['pairwise_recall']:<7.3f} "
+            f"{result['pairwise_f1']:<6.3f} "
+            f"{result['false_merges']:<13} "
+            f"{result['false_splits']}"
+        )
+    return "\n".join(lines)
 
 
 def format_report(result: dict[str, object]) -> str:
@@ -191,10 +225,35 @@ def format_report(result: dict[str, object]) -> str:
     )
     for scenario, metrics in result.get("by_scenario", {}).items():
         lines.append(
-            f"Scenario {scenario}: precision "
+            f"Scenario {scenario}: articles {metrics['articles']}, "
+            f"stories {metrics['expected_stories']}, expected pairs "
+            f"{metrics['expected_pairs']}, predicted pairs "
+            f"{metrics['predicted_pairs']}, false merges "
+            f"{metrics['false_merges']}, false splits "
+            f"{metrics['false_splits']}; precision "
             f"{metrics['pairwise_precision']:.3f}, recall "
             f"{metrics['pairwise_recall']:.3f}, F1 "
             f"{metrics['pairwise_f1']:.3f}"
+        )
+        lines.append(
+            "  Match types: "
+            + ", ".join(
+                f"{name}={count}"
+                for name, count in metrics["match_types"].items()
+            )
+        )
+        scores = metrics["similarity_scores"]
+        lines.append(
+            "  Fuzzy score distribution: "
+            f"count={scores['count']}, min={scores['min']}, "
+            f"max={scores['max']}, mean={scores['mean']}, "
+            f"median={scores['median']}, buckets={scores['buckets']}"
+        )
+    if result.get("decision_traces"):
+        lines.append("Decision traces (JSONL):")
+        lines.extend(
+            json.dumps(trace, ensure_ascii=False, sort_keys=True)
+            for trace in result["decision_traces"]
         )
     if result["error_clusters"]:
         lines.append("False-merge cluster composition:")

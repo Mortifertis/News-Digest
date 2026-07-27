@@ -1,6 +1,11 @@
 import json
 
-from app.evaluation.runner import format_report, run_evaluation
+from app.evaluation.runner import (
+    format_report,
+    format_threshold_sweep,
+    run_evaluation,
+    run_threshold_sweep,
+)
 
 
 def test_runner_exercises_production_clustering(tmp_path) -> None:
@@ -90,6 +95,16 @@ def test_runner_exercises_production_clustering(tmp_path) -> None:
         "fuzzy_title": 1,
         "new_cluster": 4,
     }
+    assert len(result["decision_traces"]) == 6
+    fuzzy_trace = next(
+        trace
+        for trace in result["decision_traces"]
+        if trace["match_type"] == "fuzzy_title"
+    )
+    assert fuzzy_trace["candidate_article_id"] == "correct-1"
+    assert fuzzy_trace["rejection_reason"] == "fuzzy_accepted"
+    assert fuzzy_trace["title_score"] is not None
+    assert fuzzy_trace["full_text_score"] is not None
 
 
 def test_format_report_handles_no_fuzzy_assignments() -> None:
@@ -119,3 +134,27 @@ def test_format_report_handles_no_fuzzy_assignments() -> None:
     }
 
     assert "count=0, no fuzzy assignments" in format_report(result)
+
+
+def test_threshold_sweep_reports_each_threshold(tmp_path) -> None:
+    record = {
+        "article_id": "only",
+        "expected_story_id": "story",
+        "language": "en",
+        "source_id": "wire",
+        "feed_id": "news",
+        "title": "Only benchmark article",
+        "summary": "A single article is enough to exercise repeated runs.",
+        "canonical_url": "https://example.invalid/only",
+        "published_at": "2026-07-20T09:00:00Z",
+    }
+    path = tmp_path / "sweep.jsonl"
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    results = run_threshold_sweep(path, [60, 82])
+    report = format_threshold_sweep(results)
+
+    assert [result["threshold"] for result in results] == [60, 82]
+    assert "Threshold  Precision" in report
+    assert "60" in report
+    assert "82" in report
