@@ -8,18 +8,32 @@ quality.
   publications in Russian, English, and French. It is a pipeline regression
   check for loading, provenance, normalization, clustering, and metrics. Its
   perfect baseline is expected and is not evidence that the threshold works.
-* `clustering_adversarial.jsonl` contains 111 hand-designed publications. It
-  challenges the algorithm with paraphrases, recurring reports,
+* `clustering_adversarial.jsonl` is the source corpus of hand-designed
+  publications. It challenges the algorithm with paraphrases, recurring
+  reports,
   same-entity/different-event pairs, a reused live URL, 71/73-hour boundary
   reports, lexical chains, empty summaries, short text, dates, numbers, and
   `Live`, `Breaking`, and `Update` headline forms. Its time-boundary fixtures
   independently cover 0h/71h matching, a same-story 0h/73h split, unrelated
   0h/73h events, and a 0h/71h/73h chaining case.
 * `clustering_adversarial_dev.jsonl` and
-  `clustering_adversarial_holdout.jsonl` are deterministic, story-level
-  partitions of that corpus. No `expected_story_id` crosses the boundary;
-  allocation is stratified by language, scenario, and story size where each
-  stratum contains enough stories to divide.
+  `clustering_adversarial_holdout.jsonl` are generated, deterministic
+  partitions of that corpus. They must not be maintained as independent
+  fixtures. Allocation is stratified by language and scenario, then performed
+  on complete adversarial cases.
+
+Every adversarial record has two distinct grouping labels:
+
+* `expected_story_id` identifies one correct article cluster;
+* `case_id` identifies all interacting stories in one adversarial scenario.
+
+For example, reports about a minister's appointment and dismissal have
+different `expected_story_id` values but the same `case_id`, because the
+stories compete during clustering. The split is therefore made by `case_id`,
+not by story or article. No case, and consequently no expected story inside a
+case, can cross the boundary. Each language/scenario combination has separate
+case families on both sides, so dev and holdout exercise the same error
+classes with different entities.
 
 Adversarial records use `scenario` to enable per-challenge metrics. Labels
 include `same_event_paraphrase`, `same_entity_different_event`,
@@ -43,5 +57,13 @@ changing its algorithm or thresholds. Reports are diagnostics, not CI quality
 gates. Inspect score distributions and error memberships before performing a
 threshold sweep; do not edit the data to manufacture an attractive F1 score.
 Tune hypotheses on the dev partition and reserve holdout for final checks.
+The dev split is intended for development and diagnostics. Do not use the
+holdout split to choose thresholds, policies, or other parameters. Regenerate
+both derived files after changing the source corpus:
+
+```bash
+python -m app.evaluation.split_dataset
+```
+
 Normal evaluation reports include per-article JSONL decision traces. A sweep
 prints a compact comparison table and does not impose a quality gate.
