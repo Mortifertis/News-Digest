@@ -1,21 +1,63 @@
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.deduplicator import (
-    article_event_time,
     article_text,
+    decide_fuzzy_match,
     find_best_fuzzy_candidate,
     find_exact_match,
+    find_fuzzy_candidate_diagnostics,
     fuzzy_threshold,
+    score_article_pair,
 )
-from app.services.settings_service import get_int_setting
+
+
+class DecisionReason(StrEnum):
+    NEW_CLUSTER = "new_cluster"
+    EXACT_URL = "exact_url"
+    EXACT_HASH = "exact_hash"
+    FUZZY_ACCEPTED = "fuzzy_accepted"
+    SHORT_INPUT_TEXT = "short_input_text"
+    NO_CANDIDATE_IN_WINDOW = "no_candidate_in_window"
+    ALL_CANDIDATES_TOO_SHORT = "all_candidates_too_short"
+    BELOW_THRESHOLD = "below_threshold"
+
+
+@dataclass(frozen=True)
+class DecisionTrace:
+    article_id: str
+    decision: Literal["matched", "new_cluster"]
+    decision_reason: DecisionReason
+    match_type: str
+    candidate_cluster_id: int | None
+    candidate_article_id: str | None
+    title_score: float | None
+    full_text_score: float | None
+    final_score: float | None
+    threshold: int
+    time_delta_hours: float | None
+    text_length: int
+
+    def to_dict(self) -> dict[str, object]:
+        """Return a deterministic, JSON-compatible representation."""
+        return asdict(self)
+
+
+def _article_identifier(article: Article) -> str:
+    return article.external_id or str(article.id)
 
 
 def cluster_articles(
-    session: Session, decision_traces: list[dict[str, object]] | None = None
+    session: Session,
+    decision_traces: list[DecisionTrace] | None = None,
 ) -> int:
     articles = session.scalars(
         select(Article)
@@ -26,9 +68,10 @@ def cluster_articles(
     processed = 0
     for article in articles:
         threshold = fuzzy_threshold(session, article)
-        trace: dict[str, object] = {
-            "article_id": article.external_id or str(article.id),
+        trace_values: dict[str, object] = {
+            "article_id": _article_identifier(article),
             "decision": "new_cluster",
+            "decision_reason": DecisionReason.NEW_CLUSTER,
             "match_type": "new_cluster",
             "candidate_cluster_id": None,
             "candidate_article_id": None,
@@ -38,50 +81,59 @@ def cluster_articles(
             "threshold": threshold,
             "time_delta_hours": None,
             "text_length": len(article_text(article)),
-            "rejection_reason": "new_cluster",
         }
         exact = find_exact_match(session, article)
         if exact is not None:
-            cluster, match_type = exact
+            cluster = exact.cluster
+            match_type = exact.match_type
             score = 100.0
-            trace.update(
+            pair_score = score_article_pair(article, exact.article)
+            trace_values.update(
                 decision="matched",
+                decision_reason=DecisionReason(exact.match_type),
                 match_type=match_type,
                 candidate_cluster_id=cluster.id,
+                candidate_article_id=_article_identifier(exact.article),
+                title_score=pair_score.title_score,
+                full_text_score=pair_score.full_text_score,
                 final_score=score,
-                rejection_reason=match_type,
+                time_delta_hours=exact.time_delta_hours,
             )
         else:
-            minimum = get_int_setting(
-                session, "min_text_length_for_fuzzy", 100
-            )
-            candidate = find_best_fuzzy_candidate(session, article)
+            if decision_traces is None:
+                candidate = find_best_fuzzy_candidate(session, article)
+                absence_reason = None
+            else:
+                search = find_fuzzy_candidate_diagnostics(session, article)
+                candidate = search.candidate
+                absence_reason = search.absence_reason
             if candidate is not None:
-                trace.update(
+                delta = article.published_at or article.created_at
+                candidate_time = (
+                    candidate.article.published_at
+                    or candidate.article.created_at
+                )
+                time_delta = (
+                    abs((delta - candidate_time).total_seconds()) / 3600
+                )
+                trace_values.update(
                     candidate_cluster_id=candidate.cluster.id,
-                    candidate_article_id=(
-                        candidate.article.external_id
-                        or str(candidate.article.id)
+                    candidate_article_id=_article_identifier(
+                        candidate.article
                     ),
                     title_score=candidate.title_score,
                     full_text_score=candidate.full_text_score,
                     final_score=candidate.final_score,
-                    time_delta_hours=abs(
-                        (
-                            article_event_time(article)
-                            - article_event_time(candidate.article)
-                        ).total_seconds()
-                        / 3600
-                    ),
+                    time_delta_hours=time_delta,
                 )
-            if candidate is not None and candidate.final_score >= threshold:
-                cluster = candidate.cluster
-                score = candidate.final_score
+            fuzzy_decision = decide_fuzzy_match(candidate, threshold)
+            if fuzzy_decision is not None:
+                cluster, score = fuzzy_decision
                 match_type = "fuzzy_title"
-                trace.update(
+                trace_values.update(
                     decision="matched",
                     match_type=match_type,
-                    rejection_reason="fuzzy_accepted",
+                    decision_reason=DecisionReason.FUZZY_ACCEPTED,
                 )
             else:
                 seen = (
@@ -100,13 +152,15 @@ def cluster_articles(
                 session.flush()
                 score = 100.0
                 match_type = "new_cluster"
-                if len(article_text(article)) < minimum:
-                    reason = "short_text"
-                elif candidate is None:
-                    reason = "no_candidate_in_window"
-                else:
-                    reason = "below_threshold"
-                trace["rejection_reason"] = reason
+                reason = (
+                    DecisionReason.BELOW_THRESHOLD
+                    if candidate is not None
+                    else DecisionReason(
+                        absence_reason
+                        or DecisionReason.NO_CANDIDATE_IN_WINDOW
+                    )
+                )
+                trace_values["decision_reason"] = reason
         seen_at = (
             article.published_at or article.created_at or datetime.now(UTC)
         )
@@ -122,7 +176,7 @@ def cluster_articles(
         )
         session.flush()
         if decision_traces is not None:
-            decision_traces.append(trace)
+            decision_traces.append(DecisionTrace(**trace_values))
         processed += 1
     session.commit()
     return processed

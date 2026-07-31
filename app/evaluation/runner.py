@@ -19,7 +19,7 @@ from app.evaluation.clustering_metrics import (
     ArticleAssignment,
     evaluate_assignments,
 )
-from app.services.cluster_service import cluster_articles
+from app.services.cluster_service import DecisionTrace, cluster_articles
 from app.services.normalizer import normalize_article_fields
 from app.services.settings_service import set_setting
 
@@ -126,7 +126,7 @@ def run_evaluation(
         # SQLite returns timezone-naive values for DateTime columns. Expiring
         # inserted objects keeps all timestamps consistent with queried rows.
         session.expire_all()
-        decision_traces: list[dict[str, object]] = []
+        decision_traces: list[DecisionTrace] = []
         cluster_articles(session, decision_traces=decision_traces)
         memberships = session.execute(
             select(ClusterArticle).order_by(ClusterArticle.article_id)
@@ -149,7 +149,14 @@ def run_evaluation(
             )
     engine.dispose()
     result = evaluate_assignments(assignments)
-    result["decision_traces"] = decision_traces
+    serialized_traces = []
+    for trace in decision_traces:
+        serialized = trace.to_dict()
+        # Compatibility for consumers of reports produced before traces were
+        # typed. New integrations should use decision_reason.
+        serialized["rejection_reason"] = serialized["decision_reason"]
+        serialized_traces.append(serialized)
+    result["decision_traces"] = serialized_traces
     return result
 
 
@@ -248,12 +255,6 @@ def format_report(result: dict[str, object]) -> str:
             f"count={scores['count']}, min={scores['min']}, "
             f"max={scores['max']}, mean={scores['mean']}, "
             f"median={scores['median']}, buckets={scores['buckets']}"
-        )
-    if result.get("decision_traces"):
-        lines.append("Decision traces (JSONL):")
-        lines.extend(
-            json.dumps(trace, ensure_ascii=False, sort_keys=True)
-            for trace in result["decision_traces"]
         )
     if result["error_clusters"]:
         lines.append("False-merge cluster composition:")

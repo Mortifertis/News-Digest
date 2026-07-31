@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Literal
 
 from rapidfuzz import fuzz
 from sqlalchemy import func, select
@@ -11,15 +13,52 @@ from app.services.settings_service import get_int_setting
 
 
 @dataclass(frozen=True)
-class FuzzyCandidate:
-    cluster: StoryCluster
-    article: Article
+class ArticlePairScore:
     title_score: float
     full_text_score: float
 
     @property
     def final_score(self) -> float:
         return max(self.title_score, self.full_text_score)
+
+
+@dataclass(frozen=True)
+class ExactCandidate:
+    cluster: StoryCluster
+    article: Article
+    match_type: Literal["exact_url", "exact_hash"]
+    time_delta_hours: float
+
+
+@dataclass(frozen=True)
+class FuzzyCandidate:
+    cluster: StoryCluster
+    article: Article
+    score: ArticlePairScore
+
+    @property
+    def title_score(self) -> float:
+        return self.score.title_score
+
+    @property
+    def full_text_score(self) -> float:
+        return self.score.full_text_score
+
+    @property
+    def final_score(self) -> float:
+        return self.score.final_score
+
+
+class FuzzySearchReason(StrEnum):
+    SHORT_INPUT_TEXT = "short_input_text"
+    NO_CANDIDATE_IN_WINDOW = "no_candidate_in_window"
+    ALL_CANDIDATES_TOO_SHORT = "all_candidates_too_short"
+
+
+@dataclass(frozen=True)
+class FuzzySearchResult:
+    candidate: FuzzyCandidate | None
+    absence_reason: FuzzySearchReason | None
 
 
 def article_text(article: Article) -> str:
@@ -34,6 +73,24 @@ def article_event_time(article: Article) -> datetime:
 def article_event_time_expression() -> ColumnElement[datetime]:
     """Build the database expression equivalent of ``article_event_time``."""
     return func.coalesce(Article.published_at, Article.created_at)
+
+
+def score_article_pair(
+    article: Article, candidate: Article
+) -> ArticlePairScore:
+    return ArticlePairScore(
+        title_score=float(
+            fuzz.token_set_ratio(
+                article.normalized_title,
+                candidate.normalized_title,
+            )
+        ),
+        full_text_score=float(
+            fuzz.token_set_ratio(
+                article_text(article), article_text(candidate)
+            )
+        ),
+    )
 
 
 def _exact_duplicate_query(
@@ -65,8 +122,8 @@ def _exact_duplicate_query(
 
 def find_exact_match(
     session: Session, article: Article
-) -> tuple[StoryCluster, str] | None:
-    cluster = session.scalar(
+) -> ExactCandidate | None:
+    row = session.execute(
         _exact_duplicate_query(
             session,
             article,
@@ -75,16 +132,22 @@ def find_exact_match(
             window_setting="exact_url_window_hours",
             default_window=720,
         )
-        .with_only_columns(StoryCluster)
         .join(StoryCluster, StoryCluster.id == ClusterArticle.cluster_id)
-    )
-    if cluster is not None:
-        return cluster, "exact_url"
+        .with_only_columns(Article, StoryCluster)
+    ).first()
+    if row is not None:
+        candidate, cluster = row
+        return ExactCandidate(
+            cluster=cluster,
+            article=candidate,
+            match_type="exact_url",
+            time_delta_hours=_time_delta_hours(article, candidate),
+        )
 
     min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
     if len(article_text(article)) < min_length:
         return None
-    cluster = session.scalar(
+    row = session.execute(
         _exact_duplicate_query(
             session,
             article,
@@ -93,12 +156,23 @@ def find_exact_match(
             window_setting="exact_hash_window_hours",
             default_window=72,
         )
-        .with_only_columns(StoryCluster)
         .join(StoryCluster, StoryCluster.id == ClusterArticle.cluster_id)
-    )
-    if cluster is None:
+        .with_only_columns(Article, StoryCluster)
+    ).first()
+    if row is None:
         return None
-    return cluster, "exact_hash"
+    candidate, cluster = row
+    return ExactCandidate(
+        cluster=cluster,
+        article=candidate,
+        match_type="exact_hash",
+        time_delta_hours=_time_delta_hours(article, candidate),
+    )
+
+
+def _time_delta_hours(article: Article, candidate: Article) -> float:
+    delta = article_event_time(article) - article_event_time(candidate)
+    return abs(delta.total_seconds() / 3600)
 
 
 def _candidate_clusters(
@@ -146,6 +220,12 @@ def _cluster_articles(
 def find_best_fuzzy_candidate(
     session: Session, article: Article
 ) -> FuzzyCandidate | None:
+    return find_fuzzy_candidate_diagnostics(session, article).candidate
+
+
+def find_fuzzy_candidate_diagnostics(
+    session: Session, article: Article
+) -> FuzzySearchResult:
     window_hours = get_int_setting(session, "fuzzy_candidate_window_hours", 72)
     event_time = article_event_time(article)
     since = event_time - timedelta(hours=window_hours)
@@ -154,36 +234,41 @@ def find_best_fuzzy_candidate(
     new_text = article_text(article)
     min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
     if len(new_text) < min_length:
-        return None
+        return FuzzySearchResult(None, FuzzySearchReason.SHORT_INPUT_TEXT)
 
-    for cluster in _candidate_clusters(session, article, since, until):
-        for candidate in _cluster_articles(
+    clusters = _candidate_clusters(session, article, since, until)
+    if not clusters:
+        return FuzzySearchResult(
+            None, FuzzySearchReason.NO_CANDIDATE_IN_WINDOW
+        )
+    saw_article = False
+    for cluster in clusters:
+        candidates = _cluster_articles(
             session, cluster, article, since, until
-        ):
+        )
+        for candidate in candidates:
+            saw_article = True
             candidate_text = article_text(candidate)
             if len(candidate_text) < min_length:
                 continue
-            full_text_score = float(
-                fuzz.token_set_ratio(new_text, candidate_text)
-            )
-            title_score = float(
-                fuzz.token_set_ratio(
-                    article.normalized_title,
-                    candidate.normalized_title,
-                )
-            )
             current = FuzzyCandidate(
                 cluster=cluster,
                 article=candidate,
-                title_score=title_score,
-                full_text_score=full_text_score,
+                score=score_article_pair(article, candidate),
             )
             if (
                 best_candidate is None
                 or current.final_score > best_candidate.final_score
             ):
                 best_candidate = current
-    return best_candidate
+    if best_candidate is None:
+        reason = (
+            FuzzySearchReason.ALL_CANDIDATES_TOO_SHORT
+            if saw_article
+            else FuzzySearchReason.NO_CANDIDATE_IN_WINDOW
+        )
+        return FuzzySearchResult(None, reason)
+    return FuzzySearchResult(best_candidate, None)
 
 
 def fuzzy_threshold(session: Session, article: Article) -> int:
