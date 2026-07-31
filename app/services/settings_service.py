@@ -107,8 +107,8 @@ SETTING_SPECS = (
         "reusable_url_similarity_threshold",
         "Clustering",
         "Similarity threshold for reusable canonical URLs only",
-        "60",
-        min_value=60,
+        "40",
+        min_value=35,
         max_value=95,
     ),
     SettingSpec(

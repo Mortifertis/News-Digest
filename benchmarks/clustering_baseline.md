@@ -57,3 +57,24 @@ specified conservative reusable basenames; they therefore intentionally keep
 permalink behavior. The experiment numbers are retained here rather than
 relaxing the URL classifier or changing benchmark labels outside this
 policy's scope.
+
+## Reusable URL route-family correction
+
+This correction was run on 2026-07-31 from base commit
+`c612715d55f776175fe45644239374571397935e`. The dev-only sweep tested guard
+thresholds 35, 40, 45, 50, 55, 60, 65, and 70. Both 35 and 40 produced the
+perfect scenario result, so the higher threshold, 40, was selected. The
+holdout partition was not run.
+
+| Result | Precision | Recall | F1 | False merges | False splits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dev before | 0.238 | 0.139 | 0.175 | 6 | 27 |
+| Dev after | 0.429 | 0.167 | 0.240 | 4 | 26 |
+| `reused_live_url` before | 0.385 | 0.833 | 0.526 | 2 | 1 |
+| `reused_live_url` after | 1.000 | 1.000 | 1.000 | 0 | 0 |
+
+The policy now recognizes exact reusable segments within route families, for
+example `/live/harborview`, while continuing to reject substring matches. A
+match also requires two shared Unicode event anchors from title and summary;
+conservative prefix keys cover limited inflection without token-level fuzzy
+matching.

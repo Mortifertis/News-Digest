@@ -23,12 +23,17 @@ def is_reusable_canonical_url(url: str) -> bool:
     """Return whether a canonical URL conservatively identifies a stream."""
     if not url:
         return False
-    path = unquote(urlsplit(url).path)
+    path = unquote(urlsplit(url).path).rstrip("/")
     if path in {"", "/"}:
         return True
-    basename = path.rstrip("/").rsplit("/", 1)[-1].lower()
+    segments = [segment.lower() for segment in path.split("/") if segment]
+    return any(_reusable_segment(segment) for segment in segments)
+
+
+def _reusable_segment(segment: str) -> bool:
+    """Return whether one decoded, lower-case path segment is reusable."""
     for extension in REUSABLE_URL_EXTENSIONS:
-        if basename.endswith(extension):
-            basename = basename[: -len(extension)]
+        if segment.endswith(extension):
+            segment = segment[: -len(extension)]
             break
-    return basename in REUSABLE_URL_BASENAMES
+    return segment in REUSABLE_URL_BASENAMES
