@@ -14,6 +14,14 @@ from app.services.url_policy import is_reusable_canonical_url
         "https://example.com/world/live-updates",
         "https://example.com/latest-news?region=eu",
         "https://example.com/%6c%69%76%65",
+        "https://example.com/live/harborview",
+        "https://example.com/news/live/elections",
+        "https://example.com/world/live/storm-petra/",
+        "https://example.com/liveblog/election-2026",
+        "https://example.com/updates/city-council",
+        "https://example.com/breaking/harbor-fire.aspx",
+        "https://example.com/LIVE/Harborview",
+        "https://example.com/%6C%69%76%65/harborview",
     ],
 )
 def test_reusable_canonical_urls(url: str) -> None:
@@ -32,6 +40,8 @@ def test_reusable_canonical_urls(url: str) -> None:
         "https://example.com/articles/breaking-the-cycle",
         "https://live.example.com/article",
         "https://example.com/news/update-analysis",
+        "https://example.com/liverpool/news",
+        "https://example.com/updates-from-last-year",
     ],
 )
 def test_non_reusable_canonical_urls(url: str) -> None:
