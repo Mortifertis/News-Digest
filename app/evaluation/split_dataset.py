@@ -43,6 +43,8 @@ def read_dataset(path: Path) -> list[dict[str, object]]:
 def validate_dataset(records: list[dict[str, object]]) -> None:
     article_ids: set[str] = set()
     case_dimensions: dict[str, tuple[object, object]] = {}
+    story_cases: dict[str, str] = {}
+    story_dimensions: dict[str, tuple[object, object]] = {}
     cases_by_dimension: dict[tuple[object, object], set[str]] = defaultdict(
         set
     )
@@ -53,11 +55,29 @@ def validate_dataset(records: list[dict[str, object]]) -> None:
         article_ids.add(article_id)
 
         case_id = str(record["case_id"])
-        dimension = (record.get("language"), record.get("scenario"))
+        language = record.get("language")
+        scenario = record.get("scenario")
+        dimension = (language, scenario)
         previous = case_dimensions.setdefault(case_id, dimension)
         if previous != dimension:
             raise ValueError(
                 f"case_id {case_id!r} mixes language or scenario"
+            )
+        if language not in REQUIRED_LANGUAGES:
+            raise ValueError(f"unknown language: {language!r}")
+        if scenario not in REQUIRED_SCENARIOS:
+            raise ValueError(f"unknown scenario: {scenario!r}")
+
+        story_id = str(record["expected_story_id"])
+        previous_case = story_cases.setdefault(story_id, case_id)
+        if previous_case != case_id:
+            raise ValueError(
+                f"expected_story_id {story_id!r} occurs in multiple cases"
+            )
+        previous_story = story_dimensions.setdefault(story_id, dimension)
+        if previous_story != dimension:
+            raise ValueError(
+                f"expected_story_id {story_id!r} mixes language or scenario"
             )
         cases_by_dimension[dimension].add(case_id)
 
@@ -146,19 +166,40 @@ def validate_split(
     if _record_counter(source) != _record_counter(dev + holdout):
         raise ValueError("dev and holdout do not reproduce the source corpus")
 
+    source_positions = {
+        json.dumps(record, ensure_ascii=False, sort_keys=True): index
+        for index, record in enumerate(source)
+    }
     for name, records in (("dev", dev), ("holdout", holdout)):
-        scenarios = {record["scenario"] for record in records}
-        languages = {record["language"] for record in records}
-        if not scenarios >= REQUIRED_SCENARIOS:
-            raise ValueError(f"{name} does not contain every scenario")
-        if not languages >= REQUIRED_LANGUAGES:
-            raise ValueError(f"{name} does not contain every language")
+        positions = [
+            source_positions[
+                json.dumps(record, ensure_ascii=False, sort_keys=True)
+            ]
+            for record in records
+        ]
+        if positions != sorted(positions):
+            raise ValueError(f"{name} does not preserve source row order")
 
-    story_parts: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for name, records in (("dev", dev), ("holdout", holdout)):
+        dimensions = {
+            (record["language"], record["scenario"]) for record in records
+        }
+        required = {
+            (language, scenario)
+            for language in REQUIRED_LANGUAGES
+            for scenario in REQUIRED_SCENARIOS
+        }
+        missing = required - dimensions
+        if missing:
+            raise ValueError(
+                f"{name} does not contain every language/scenario pair: "
+                f"{sorted(missing)}"
+            )
+
+    story_parts: dict[str, set[str]] = defaultdict(set)
     for part, records in (("dev", dev), ("holdout", holdout)):
         for record in records:
-            key = (str(record["case_id"]), str(record["expected_story_id"]))
-            story_parts[key].add(part)
+            story_parts[str(record["expected_story_id"])].add(part)
     if any(len(parts) != 1 for parts in story_parts.values()):
         raise ValueError("an expected story crosses the split boundary")
 

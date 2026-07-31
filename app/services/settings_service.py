@@ -73,6 +73,14 @@ SETTING_SPECS = (
         max_value=95,
     ),
     SettingSpec(
+        "fuzzy_threshold_ru",
+        "Clustering",
+        "Russian fuzzy threshold",
+        "82",
+        min_value=60,
+        max_value=95,
+    ),
+    SettingSpec(
         "fuzzy_candidate_window_hours",
         "Clustering",
         "Candidate window",

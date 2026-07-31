@@ -38,6 +38,44 @@ from app.services.stats_service import collect_stats
 ALLOWED_INTERVALS = {0, 60, 180, 360, 720, 1440}
 
 
+def parse_threshold_sweep(value: str) -> list[int]:
+    if not value:
+        raise argparse.ArgumentTypeError(
+            "--threshold-sweep cannot be empty"
+        )
+    parts = value.split(",")
+    if any(not part or part != part.strip() for part in parts):
+        raise argparse.ArgumentTypeError(
+            "--threshold-sweep cannot contain empty or whitespace values"
+        )
+    try:
+        thresholds = [int(part) for part in parts]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "--threshold-sweep must contain integers"
+        ) from exc
+    invalid = [item for item in thresholds if not 60 <= item <= 95]
+    if invalid:
+        raise argparse.ArgumentTypeError(
+            "--threshold-sweep values must be between 60 and 95"
+        )
+    return list(dict.fromkeys(thresholds))
+
+
+def write_json(path: Path, value: object, *, json_lines: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if json_lines:
+        content = "".join(
+            json.dumps(item, ensure_ascii=False, sort_keys=True) + "\n"
+            for item in value
+        )
+    else:
+        content = json.dumps(
+            value, ensure_ascii=False, indent=2, sort_keys=True
+        ) + "\n"
+    path.write_text(content, encoding="utf-8")
+
+
 def print_fetch_result(result: FeedFetchStats) -> None:
     print("-" * 72)
     print(f"Source: {result.source_name}")
@@ -172,8 +210,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--threshold-sweep",
+        type=parse_threshold_sweep,
         help="Comma-separated fuzzy thresholds to evaluate independently.",
     )
+    parser.add_argument("--trace-output", type=Path)
+    parser.add_argument("--json-output", type=Path)
     parser.add_argument(
         "--no-reset",
         action="store_true",
@@ -206,23 +247,27 @@ def main() -> None:
         if args.dataset is None:
             parser.error("evaluate-clustering requires --dataset")
         if args.threshold_sweep:
-            try:
-                thresholds = [
-                    int(value)
-                    for value in args.threshold_sweep.split(",")
-                ]
-            except ValueError:
-                parser.error("--threshold-sweep must contain integers")
-            if not thresholds:
-                parser.error("--threshold-sweep cannot be empty")
             print(
                 format_threshold_sweep(
-                    run_threshold_sweep(args.dataset, thresholds)
+                    run_threshold_sweep(args.dataset, args.threshold_sweep)
                 )
             )
         else:
             result = run_evaluation(args.dataset)
             print(format_report(result))
+            traces = result.pop("decision_traces", [])
+            if args.trace_output is not None:
+                write_json(args.trace_output, traces, json_lines=True)
+                print(
+                    f"Decision traces: {len(traces)} written to "
+                    f"{args.trace_output}"
+                )
+            if args.json_output is not None:
+                report = {"dataset": str(args.dataset), "threshold": 82}
+                report.update(result)
+                report.pop("error_clusters", None)
+                write_json(args.json_output, report)
+                print(f"JSON report written to {args.json_output}")
     elif args.command == "seed-all-candidates":
         with SessionLocal() as session:
             count = seed_all_candidates(session)

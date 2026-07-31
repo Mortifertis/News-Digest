@@ -25,6 +25,13 @@ jobs:
       - name: Ruff
         run: python -m ruff check app tests
 
+      - name: Verify generated clustering splits
+        run: |
+          python -m app.evaluation.split_dataset
+          git diff --exit-code -- \
+            benchmarks/clustering_adversarial_dev.jsonl \
+            benchmarks/clustering_adversarial_holdout.jsonl
+
       - name: Pytest
         run: python -m pytest -q
 
