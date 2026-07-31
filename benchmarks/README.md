@@ -16,6 +16,10 @@ quality.
   `Live`, `Breaking`, and `Update` headline forms. Its time-boundary fixtures
   independently cover 0h/71h matching, a same-story 0h/73h split, unrelated
   0h/73h events, and a 0h/71h/73h chaining case.
+* `clustering_adversarial_dev.jsonl` is the policy-development and tuning
+  dataset. `clustering_adversarial_holdout.jsonl` is run only after all work
+  for a policy milestone is complete. The full corpus remains available for
+  historical and diagnostic compatibility, but is not used for tuning.
 * `clustering_adversarial_dev.jsonl` and
   `clustering_adversarial_holdout.jsonl` are generated, deterministic
   partitions of that corpus. They must not be maintained as independent
@@ -45,8 +49,6 @@ Run either corpus without touching the configured application database:
 ```bash
 python -m app.cli evaluate-clustering \
     --dataset benchmarks/clustering_smoke.jsonl
-python -m app.cli evaluate-clustering \
-    --dataset benchmarks/clustering_adversarial.jsonl
 python -m app.cli evaluate-clustering \
     --dataset benchmarks/clustering_adversarial_dev.jsonl \
     --threshold-sweep 60,65,70,75,80,82,85,88,90,92

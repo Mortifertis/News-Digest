@@ -104,6 +104,14 @@ SETTING_SPECS = (
         max_value=8760,
     ),
     SettingSpec(
+        "reusable_url_similarity_threshold",
+        "Clustering",
+        "Similarity threshold for reusable canonical URLs only",
+        "60",
+        min_value=60,
+        max_value=95,
+    ),
+    SettingSpec(
         "min_text_length_for_fuzzy",
         "Clustering",
         "Minimum fuzzy text length",

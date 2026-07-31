@@ -43,4 +43,4 @@ jobs:
       - name: Clustering adversarial benchmark
         run: |
           python -m app.cli evaluate-clustering \
-            --dataset benchmarks/clustering_adversarial.jsonl
+            --dataset benchmarks/clustering_adversarial_dev.jsonl
