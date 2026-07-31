@@ -284,6 +284,79 @@ def test_exact_url_has_priority_over_hash(session: Session) -> None:
     assert candidate.article is url_article
 
 
+def test_stable_permalink_ignores_content(session: Session) -> None:
+    url = "https://example.test/articles/report"
+    add_article(session, 1, NOW - timedelta(hours=1), url=url, text="a " * 60)
+    cluster_articles(session)
+    add_article(session, 2, NOW, url=url, text="z " * 60)
+
+    cluster_articles(session)
+
+    membership = memberships(session)[1]
+    assert membership.match_type == "exact_url"
+    assert membership.similarity_score == 100.0
+
+
+def test_reusable_url_accepts_similar_content(session: Session) -> None:
+    url = "https://example.test/live"
+    text = "harbor fire closes central station " * 8
+    old = add_article(session, 1, NOW - timedelta(hours=1), url=url, text=text)
+    old.normalized_title = "harbor fire closes central station"
+    session.commit()
+    cluster_articles(session)
+    new = add_article(session, 2, NOW, url=url, text=text + " update")
+    new.normalized_title = "harbor fire closes central station update"
+    session.commit()
+    traces: list[DecisionTrace] = []
+
+    cluster_articles(session, decision_traces=traces)
+
+    membership = memberships(session)[1]
+    trace = traces[0]
+    assert membership.match_type == "reusable_url"
+    assert membership.similarity_score == trace.final_score
+    assert trace.reusable_url_guard is not None
+    assert trace.reusable_url_guard.outcome == "accepted"
+    assert trace.decision_reason == (
+        DecisionReason.REUSABLE_URL_CONTENT_ACCEPTED
+    )
+
+
+def test_reusable_url_rejection_continues_to_fuzzy(session: Session) -> None:
+    url = "https://example.test/live"
+    add_article(session, 1, NOW - timedelta(hours=2), url=url, text="x " * 60)
+    cluster_articles(session)
+    fuzzy = add_article(
+        session,
+        2,
+        NOW - timedelta(hours=1),
+        url="https://example.test/report",
+        text="harbor fire closes central station " * 8,
+    )
+    fuzzy.normalized_title = "harbor fire closes central station"
+    session.commit()
+    cluster_articles(session)
+    new = add_article(
+        session,
+        3,
+        NOW,
+        url=url,
+        text="harbor fire closes central station update " * 8,
+    )
+    new.normalized_title = "harbor fire closes central station update"
+    session.commit()
+    traces: list[DecisionTrace] = []
+
+    cluster_articles(session, decision_traces=traces)
+
+    trace = traces[0]
+    assert memberships(session)[2].match_type == "fuzzy_title"
+    assert trace.candidate_article_id == fuzzy.external_id
+    assert trace.reusable_url_guard is not None
+    assert trace.reusable_url_guard.candidate_article_id == "1"
+    assert trace.reusable_url_guard.outcome == "rejected"
+
+
 def test_decision_trace_is_json_compatible_and_stable() -> None:
     trace = DecisionTrace(
         article_id="article",

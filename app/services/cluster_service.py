@@ -10,10 +10,12 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.deduplicator import (
+    ExactSearchResult,
+    ReusableUrlGuardDecision,
     article_text,
     decide_fuzzy_match,
     find_best_fuzzy_candidate,
-    find_exact_match,
+    find_exact_match_diagnostics,
     find_fuzzy_candidate_diagnostics,
     fuzzy_threshold,
     score_article_pair,
@@ -29,6 +31,19 @@ class DecisionReason(StrEnum):
     NO_CANDIDATE_IN_WINDOW = "no_candidate_in_window"
     ALL_CANDIDATES_TOO_SHORT = "all_candidates_too_short"
     BELOW_THRESHOLD = "below_threshold"
+    REUSABLE_URL_CONTENT_ACCEPTED = "reusable_url_content_accepted"
+    REUSABLE_URL_CONTENT_REJECTED = "reusable_url_content_rejected"
+
+
+@dataclass(frozen=True)
+class ReusableUrlGuardTrace:
+    candidate_cluster_id: int
+    candidate_article_id: str
+    title_score: float
+    full_text_score: float
+    final_score: float
+    threshold: int
+    outcome: Literal["accepted", "rejected"]
 
 
 @dataclass(frozen=True)
@@ -45,6 +60,7 @@ class DecisionTrace:
     threshold: int
     time_delta_hours: float | None
     text_length: int
+    reusable_url_guard: ReusableUrlGuardTrace | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Return a deterministic, JSON-compatible representation."""
@@ -53,6 +69,22 @@ class DecisionTrace:
 
 def _article_identifier(article: Article) -> str:
     return article.external_id or str(article.id)
+
+
+def _guard_trace(
+    guard: ReusableUrlGuardDecision | None,
+) -> ReusableUrlGuardTrace | None:
+    if guard is None:
+        return None
+    return ReusableUrlGuardTrace(
+        candidate_cluster_id=guard.candidate.cluster.id,
+        candidate_article_id=_article_identifier(guard.candidate.article),
+        title_score=guard.score.title_score,
+        full_text_score=guard.score.full_text_score,
+        final_score=guard.score.final_score,
+        threshold=guard.threshold,
+        outcome=guard.outcome.value,
+    )
 
 
 def cluster_articles(
@@ -81,16 +113,35 @@ def cluster_articles(
             "threshold": threshold,
             "time_delta_hours": None,
             "text_length": len(article_text(article)),
+            "reusable_url_guard": None,
         }
-        exact = find_exact_match(session, article)
+        exact_search: ExactSearchResult = find_exact_match_diagnostics(
+            session, article
+        )
+        exact = exact_search.candidate
+        trace_values["reusable_url_guard"] = _guard_trace(
+            exact_search.reusable_url_guard
+        )
+        if exact is not None and exact.match_type == "exact_hash":
+            trace_values["reusable_url_guard"] = None
         if exact is not None:
             cluster = exact.cluster
             match_type = exact.match_type
-            score = 100.0
+            score = (
+                exact_search.reusable_url_guard.score.final_score
+                if exact.match_type == "reusable_url"
+                and exact_search.reusable_url_guard is not None
+                else 100.0
+            )
             pair_score = score_article_pair(article, exact.article)
+            reason = (
+                DecisionReason.REUSABLE_URL_CONTENT_ACCEPTED
+                if exact.match_type == "reusable_url"
+                else DecisionReason(exact.match_type)
+            )
             trace_values.update(
                 decision="matched",
-                decision_reason=DecisionReason(exact.match_type),
+                decision_reason=reason,
                 match_type=match_type,
                 candidate_cluster_id=cluster.id,
                 candidate_article_id=_article_identifier(exact.article),
@@ -155,9 +206,13 @@ def cluster_articles(
                 reason = (
                     DecisionReason.BELOW_THRESHOLD
                     if candidate is not None
-                    else DecisionReason(
-                        absence_reason
-                        or DecisionReason.NO_CANDIDATE_IN_WINDOW
+                    else (
+                        DecisionReason.REUSABLE_URL_CONTENT_REJECTED
+                        if exact_search.reusable_url_guard is not None
+                        else DecisionReason(
+                            absence_reason
+                            or DecisionReason.NO_CANDIDATE_IN_WINDOW
+                        )
                     )
                 )
                 trace_values["decision_reason"] = reason

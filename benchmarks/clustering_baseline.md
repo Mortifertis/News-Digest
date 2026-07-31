@@ -35,3 +35,25 @@ The dev partition is intended for development and threshold experiments.
 The holdout result is one fixed default run; repeatedly consulting holdout
 while tuning would invalidate it as an independent check. These metrics are
 diagnostics and are not currently a CI quality gate.
+
+## Reusable URL content guard experiment
+
+The experiment was run on 2026-07-31 from base commit
+`c612715d55f776175fe45644239374571397935e`. Only the adversarial dev
+partition was used; the holdout was not run. The tested guard thresholds were
+60, 65, 70, 75, 80, 82, 85, 88, and 90. Threshold 60 gave the highest
+reusable-URL recall and was selected; higher values all produced the same
+lower recall.
+
+| Result | Precision | Recall | F1 | False merges | False splits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dev before | 0.231 | 0.167 | 0.194 | 7 | 26 |
+| Dev after | 0.238 | 0.139 | 0.175 | 6 | 27 |
+| `reused_live_url` after | 0.385 | 0.833 | 0.526 | 2 | 1 |
+
+The scenario did not reach the requested perfect result. Six dev records use
+URLs such as `/live/harborview`, whose final segment is not one of the
+specified conservative reusable basenames; they therefore intentionally keep
+permalink behavior. The experiment numbers are retained here rather than
+relaxing the URL classifier or changing benchmark labels outside this
+policy's scope.

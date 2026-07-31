@@ -10,6 +10,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.settings_service import get_int_setting
+from app.services.url_policy import is_reusable_canonical_url
 
 
 @dataclass(frozen=True)
@@ -26,8 +27,27 @@ class ArticlePairScore:
 class ExactCandidate:
     cluster: StoryCluster
     article: Article
-    match_type: Literal["exact_url", "exact_hash"]
+    match_type: Literal["exact_url", "reusable_url", "exact_hash"]
     time_delta_hours: float
+
+
+class ReusableUrlGuardOutcome(StrEnum):
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+
+
+@dataclass(frozen=True)
+class ReusableUrlGuardDecision:
+    candidate: ExactCandidate
+    score: ArticlePairScore
+    threshold: int
+    outcome: ReusableUrlGuardOutcome
+
+
+@dataclass(frozen=True)
+class ExactSearchResult:
+    candidate: ExactCandidate | None
+    reusable_url_guard: ReusableUrlGuardDecision | None
 
 
 @dataclass(frozen=True)
@@ -123,6 +143,13 @@ def _exact_duplicate_query(
 def find_exact_match(
     session: Session, article: Article
 ) -> ExactCandidate | None:
+    return find_exact_match_diagnostics(session, article).candidate
+
+
+def find_exact_match_diagnostics(
+    session: Session, article: Article
+) -> ExactSearchResult:
+    guard = None
     row = session.execute(
         _exact_duplicate_query(
             session,
@@ -137,16 +164,38 @@ def find_exact_match(
     ).first()
     if row is not None:
         candidate, cluster = row
-        return ExactCandidate(
+        exact_candidate = ExactCandidate(
             cluster=cluster,
             article=candidate,
             match_type="exact_url",
             time_delta_hours=_time_delta_hours(article, candidate),
         )
+        if not is_reusable_canonical_url(article.canonical_url):
+            return ExactSearchResult(exact_candidate, None)
+        reusable_candidate = ExactCandidate(
+            cluster=cluster,
+            article=candidate,
+            match_type="reusable_url",
+            time_delta_hours=exact_candidate.time_delta_hours,
+        )
+        score = score_article_pair(article, candidate)
+        threshold = get_int_setting(
+            session, "reusable_url_similarity_threshold", 60
+        )
+        outcome = (
+            ReusableUrlGuardOutcome.ACCEPTED
+            if score.final_score >= threshold
+            else ReusableUrlGuardOutcome.REJECTED
+        )
+        guard = ReusableUrlGuardDecision(
+            reusable_candidate, score, threshold, outcome
+        )
+        if outcome is ReusableUrlGuardOutcome.ACCEPTED:
+            return ExactSearchResult(reusable_candidate, guard)
 
     min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
     if len(article_text(article)) < min_length:
-        return None
+        return ExactSearchResult(None, guard)
     row = session.execute(
         _exact_duplicate_query(
             session,
@@ -160,13 +209,16 @@ def find_exact_match(
         .with_only_columns(Article, StoryCluster)
     ).first()
     if row is None:
-        return None
+        return ExactSearchResult(None, guard)
     candidate, cluster = row
-    return ExactCandidate(
-        cluster=cluster,
-        article=candidate,
-        match_type="exact_hash",
-        time_delta_hours=_time_delta_hours(article, candidate),
+    return ExactSearchResult(
+        ExactCandidate(
+            cluster=cluster,
+            article=candidate,
+            match_type="exact_hash",
+            time_delta_hours=_time_delta_hours(article, candidate),
+        ),
+        guard,
     )
 
 
