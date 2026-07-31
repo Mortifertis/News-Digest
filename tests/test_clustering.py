@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,7 +14,12 @@ from app.db.models import (
     NewsSource,
     StoryCluster,
 )
-from app.services.cluster_service import cluster_articles
+from app.services.cluster_service import (
+    DecisionReason,
+    DecisionTrace,
+    cluster_articles,
+)
+from app.services.deduplicator import ExactCandidate, find_exact_match
 
 NOW = datetime(2026, 7, 27, 12, tzinfo=UTC)
 LONG_TEXT = " ".join(["deterministic", "international", "report"] * 8)
@@ -195,6 +201,113 @@ def test_exact_matching_falls_back_to_created_at(session: Session) -> None:
     cluster_articles(session)
 
     assert memberships(session)[1].match_type == "new_cluster"
+
+
+@pytest.mark.parametrize(
+    ("match_type", "shared"),
+    [("exact_url", "url"), ("exact_hash", "hash")],
+)
+def test_exact_candidate_and_trace_provenance(
+    session: Session, match_type: str, shared: str
+) -> None:
+    old = add_article(
+        session,
+        1,
+        NOW - timedelta(hours=2),
+        url="https://example.test/shared"
+        if shared == "url"
+        else "https://example.test/old",
+        text_hash="same" if shared == "hash" else "old-hash",
+    )
+    traces: list[DecisionTrace] = []
+    cluster_articles(session, decision_traces=traces)
+    membership = memberships(session)[0]
+    new = add_article(
+        session,
+        2,
+        NOW,
+        url="https://example.test/shared"
+        if shared == "url"
+        else "https://example.test/new",
+        text_hash="same" if shared == "hash" else "new-hash",
+    )
+
+    candidate = find_exact_match(session, new)
+
+    assert isinstance(candidate, ExactCandidate)
+    assert candidate.match_type == match_type
+    assert candidate.article is old
+    assert candidate.cluster.id == membership.cluster_id
+    assert candidate.time_delta_hours == 2.0
+
+    cluster_articles(session, decision_traces=traces)
+    trace = traces[-1]
+    assert trace.candidate_article_id == old.external_id
+    assert trace.candidate_cluster_id == membership.cluster_id
+    assert trace.time_delta_hours == 2.0
+    assert trace.title_score is not None
+    assert trace.full_text_score is not None
+    assert trace.final_score == 100.0
+    assert trace.decision_reason == DecisionReason(match_type)
+    assert trace.decision == "matched"
+
+
+def test_exact_url_has_priority_over_hash(session: Session) -> None:
+    url_article = add_article(
+        session,
+        1,
+        NOW - timedelta(hours=2),
+        url="https://example.test/shared",
+        text_hash="url-hash",
+    )
+    cluster_articles(session)
+    add_article(
+        session,
+        2,
+        NOW - timedelta(hours=1),
+        url="https://example.test/hash-candidate",
+        text_hash="shared-hash",
+    )
+    cluster_articles(session)
+    new = add_article(
+        session,
+        3,
+        NOW,
+        url="https://example.test/shared",
+        text_hash="shared-hash",
+    )
+
+    candidate = find_exact_match(session, new)
+
+    assert candidate is not None
+    assert candidate.match_type == "exact_url"
+    assert candidate.article is url_article
+
+
+def test_decision_trace_is_json_compatible_and_stable() -> None:
+    trace = DecisionTrace(
+        article_id="article",
+        decision="new_cluster",
+        decision_reason=DecisionReason.SHORT_INPUT_TEXT,
+        match_type="new_cluster",
+        candidate_cluster_id=None,
+        candidate_article_id=None,
+        title_score=None,
+        full_text_score=None,
+        final_score=None,
+        threshold=82,
+        time_delta_hours=None,
+        text_length=5,
+    )
+
+    serialized = trace.to_dict()
+
+    assert serialized["decision_reason"] == "short_input_text"
+    expected_fields = [
+        field.name for field in trace.__dataclass_fields__.values()
+    ]
+    assert list(serialized) == expected_fields
+    assert json.loads(json.dumps(serialized, sort_keys=True)) == serialized
 
 
 def test_exact_matching_requires_same_language(session: Session) -> None:
