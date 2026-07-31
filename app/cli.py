@@ -247,11 +247,35 @@ def main() -> None:
         if args.dataset is None:
             parser.error("evaluate-clustering requires --dataset")
         if args.threshold_sweep:
-            print(
-                format_threshold_sweep(
-                    run_threshold_sweep(args.dataset, args.threshold_sweep)
+            if args.trace_output is not None:
+                parser.error(
+                    "--trace-output cannot be used with --threshold-sweep"
                 )
-            )
+            sweep = run_threshold_sweep(args.dataset, args.threshold_sweep)
+            print(format_threshold_sweep(sweep))
+            if args.json_output is not None:
+                compact = []
+                excluded = {
+                    "decision_traces",
+                    "error_clusters",
+                    "split_stories",
+                }
+                for result in sweep:
+                    compact.append(
+                        {
+                            key: value
+                            for key, value in result.items()
+                            if key not in excluded
+                        }
+                    )
+                write_json(
+                    args.json_output,
+                    {
+                        "dataset": str(args.dataset),
+                        "threshold_sweep": compact,
+                    },
+                )
+                print(f"JSON report written to {args.json_output}")
         else:
             result = run_evaluation(args.dataset)
             print(format_report(result))
@@ -263,7 +287,7 @@ def main() -> None:
                     f"{args.trace_output}"
                 )
             if args.json_output is not None:
-                report = {"dataset": str(args.dataset), "threshold": 82}
+                report = {"dataset": str(args.dataset)}
                 report.update(result)
                 report.pop("error_clusters", None)
                 write_json(args.json_output, report)

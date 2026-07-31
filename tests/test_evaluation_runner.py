@@ -102,7 +102,8 @@ def test_runner_exercises_production_clustering(tmp_path) -> None:
         if trace["match_type"] == "fuzzy_title"
     )
     assert fuzzy_trace["candidate_article_id"] == "correct-1"
-    assert fuzzy_trace["rejection_reason"] == "fuzzy_accepted"
+    assert fuzzy_trace["decision_reason"] == "fuzzy_accepted"
+    assert "rejection_reason" not in fuzzy_trace
     assert fuzzy_trace["title_score"] is not None
     assert fuzzy_trace["full_text_score"] is not None
 
@@ -136,7 +137,56 @@ def test_format_report_handles_no_fuzzy_assignments() -> None:
     assert "count=0, no fuzzy assignments" in format_report(result)
 
 
-def test_threshold_sweep_reports_each_threshold(tmp_path) -> None:
+def test_threshold_sweep_changes_clustering_result(tmp_path) -> None:
+    common = {
+        "expected_story_id": "story",
+        "language": "en",
+        "source_id": "wire",
+        "feed_id": "news",
+        "summary": "Officials approved the riverside flood barrier after "
+        "engineers completed a detailed safety review of the construction "
+        "plan and its environmental impact on nearby homes.",
+    }
+    records = [
+        {
+            **common,
+            "article_id": "one",
+            "title": "Council approves riverside flood barrier plan",
+            "canonical_url": "https://one.invalid/barrier",
+            "published_at": "2026-07-20T09:00:00Z",
+        },
+        {
+            **common,
+            "article_id": "two",
+            "title": "Riverside barrier project wins approval from council",
+            "summary": "Officials approved the riverside flood barrier "
+            "after engineers completed a detailed review of the construction "
+            "project and impact on nearby homes, with work starting next "
+            "year.",
+            "canonical_url": "https://two.invalid/project",
+            "published_at": "2026-07-20T10:00:00Z",
+        },
+    ]
+    path = tmp_path / "sweep.jsonl"
+    path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+    results = run_threshold_sweep(path, [70, 90])
+    report = format_threshold_sweep(results)
+
+    assert [result["threshold"] for result in results] == [70, 90]
+    assert [result["articles"] for result in results] == [2, 2]
+    assert results[0]["predicted_clusters"] == 1
+    assert results[1]["predicted_clusters"] == 2
+    assert results[0]["pairwise_recall"] > results[1]["pairwise_recall"]
+    assert "Threshold  Precision" in report
+    assert "70" in report
+    assert "90" in report
+
+
+def test_evaluation_reports_actual_threshold_settings(tmp_path) -> None:
     record = {
         "article_id": "only",
         "expected_story_id": "story",
@@ -144,17 +194,20 @@ def test_threshold_sweep_reports_each_threshold(tmp_path) -> None:
         "source_id": "wire",
         "feed_id": "news",
         "title": "Only benchmark article",
-        "summary": "A single article is enough to exercise repeated runs.",
+        "summary": "A sufficiently descriptive benchmark article summary.",
         "canonical_url": "https://example.invalid/only",
         "published_at": "2026-07-20T09:00:00Z",
     }
-    path = tmp_path / "sweep.jsonl"
+    path = tmp_path / "settings.jsonl"
     path.write_text(json.dumps(record) + "\n", encoding="utf-8")
 
-    results = run_threshold_sweep(path, [60, 82])
-    report = format_threshold_sweep(results)
+    result = run_evaluation(
+        path, setting_overrides={"fuzzy_threshold_en": 91}
+    )
 
-    assert [result["threshold"] for result in results] == [60, 82]
-    assert "Threshold  Precision" in report
-    assert "60" in report
-    assert "82" in report
+    assert result["thresholds"] == {
+        "default": 82,
+        "en": 91,
+        "fr": 82,
+        "ru": 82,
+    }

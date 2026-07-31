@@ -1,6 +1,35 @@
+import argparse
+import json
 import sys
 
+import pytest
+
 from app import cli
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("60", [60]),
+        ("60,82,95", [60, 82, 95]),
+        ("82,60", [82, 60]),
+        ("60,82,60", [60, 82]),
+    ],
+)
+def test_parse_threshold_sweep(value, expected) -> None:
+    assert cli.parse_threshold_sweep(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "59", "96", "60,,82", "60, 82", "60,82 ", "abc", "60.5",
+     ",60", "60,"],
+)
+def test_parse_threshold_sweep_rejects_invalid_values(value) -> None:
+    with pytest.raises(argparse.ArgumentTypeError) as error:
+        cli.parse_threshold_sweep(value)
+
+    assert "threshold-sweep" in str(error.value)
 
 
 def test_cluster_command_runs_clustering_once(monkeypatch, capsys) -> None:
@@ -63,3 +92,147 @@ def test_evaluate_clustering_command(monkeypatch, capsys, tmp_path) -> None:
     output = capsys.readouterr().out
     assert "Articles: 2" in output
     assert "Pairwise precision: 1.000" in output
+
+
+def test_evaluation_outputs_are_machine_readable(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    dataset = tmp_path / "input.jsonl"
+    dataset.write_text("unused\n", encoding="utf-8")
+    trace = {
+        "article_id": "article-1",
+        "decision": "new_cluster",
+        "decision_reason": "no_candidate_in_window",
+        "match_type": "new_cluster",
+        "candidate_cluster_id": None,
+        "candidate_article_id": None,
+        "title_score": None,
+        "full_text_score": None,
+        "final_score": None,
+        "threshold": 82,
+        "time_delta_hours": None,
+        "text_length": 120,
+    }
+    result = {
+        "articles": 1,
+        "expected_stories": 1,
+        "predicted_clusters": 1,
+        "pairwise_precision": 1.0,
+        "pairwise_recall": 1.0,
+        "pairwise_f1": 1.0,
+        "false_merges": 0,
+        "false_splits": 0,
+        "false_merge_rate": 0.0,
+        "by_language": {},
+        "by_scenario": {},
+        "similarity_scores": {
+            "count": 0,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "median": None,
+            "buckets": {},
+        },
+        "match_types": {"new_cluster": 1},
+        "error_clusters": [],
+        "split_stories": [],
+        "thresholds": {"default": 82, "en": 82, "fr": 82, "ru": 82},
+        "decision_traces": [trace],
+    }
+    monkeypatch.setattr(cli, "run_evaluation", lambda path: dict(result))
+    trace_path = tmp_path / "nested" / "traces.jsonl"
+    report_path = tmp_path / "other" / "report.json"
+    argv = [
+        "morti-news-digest",
+        "evaluate-clustering",
+        "--dataset",
+        str(dataset),
+        "--trace-output",
+        str(trace_path),
+        "--json-output",
+        str(report_path),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    cli.main()
+    first_trace_content = trace_path.read_text(encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", argv)
+    cli.main()
+
+    lines = trace_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0]) == trace
+    assert "rejection_reason" not in json.loads(lines[0])
+    assert trace_path.read_text(encoding="utf-8") == first_trace_content
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["dataset"] == str(dataset)
+    assert report["thresholds"]["default"] == 82
+    assert "decision_traces" not in report
+    assert "error_clusters" not in report
+    output = capsys.readouterr().out
+    assert "Decision traces: 1 written to" in output
+    assert '"article_id"' not in output
+
+
+def test_sweep_trace_output_is_rejected(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "morti-news-digest",
+            "evaluate-clustering",
+            "--dataset",
+            str(tmp_path / "input.jsonl"),
+            "--threshold-sweep",
+            "60,82",
+            "--trace-output",
+            str(tmp_path / "traces.jsonl"),
+        ],
+    )
+
+    with pytest.raises(SystemExit):
+        cli.main()
+
+
+def test_sweep_json_output_preserves_order(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    results = [
+        {
+            "threshold": value,
+            "articles": 2,
+            "pairwise_precision": 1.0,
+            "pairwise_recall": 1.0,
+            "pairwise_f1": 1.0,
+            "false_merges": 0,
+            "false_splits": 0,
+            "decision_traces": [{"not": "exported"}],
+        }
+        for value in (82, 60)
+    ]
+    monkeypatch.setattr(
+        cli, "run_threshold_sweep", lambda path, values: results
+    )
+    output_path = tmp_path / "nested" / "sweep.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "morti-news-digest",
+            "evaluate-clustering",
+            "--dataset",
+            str(tmp_path / "input.jsonl"),
+            "--threshold-sweep",
+            "82,60,82",
+            "--json-output",
+            str(output_path),
+        ],
+    )
+
+    cli.main()
+
+    report = json.loads(output_path.read_text(encoding="utf-8"))
+    sweep = report["threshold_sweep"]
+    assert [item["threshold"] for item in sweep] == [82, 60]
+    assert all("decision_traces" not in item for item in sweep)
+    assert "Threshold  Precision" in capsys.readouterr().out

@@ -21,7 +21,14 @@ from app.evaluation.clustering_metrics import (
 )
 from app.services.cluster_service import DecisionTrace, cluster_articles
 from app.services.normalizer import normalize_article_fields
-from app.services.settings_service import set_setting
+from app.services.settings_service import get_int_setting, set_setting
+
+THRESHOLD_SETTINGS = {
+    "default": "fuzzy_threshold_default",
+    "en": "fuzzy_threshold_en",
+    "fr": "fuzzy_threshold_fr",
+    "ru": "fuzzy_threshold_ru",
+}
 
 REQUIRED_FIELDS = {
     "article_id",
@@ -56,7 +63,9 @@ def load_dataset(path: Path) -> list[dict[str, str]]:
 
 
 def run_evaluation(
-    path: Path, threshold: int | None = None
+    path: Path,
+    threshold: int | None = None,
+    setting_overrides: dict[str, int] | None = None,
 ) -> dict[str, object]:
     records = load_dataset(path)
     engine = create_engine(
@@ -67,7 +76,14 @@ def run_evaluation(
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
         if threshold is not None:
-            set_setting(session, "fuzzy_threshold_default", str(threshold))
+            for setting_key in THRESHOLD_SETTINGS.values():
+                set_setting(session, setting_key, str(threshold))
+        for key, value in (setting_overrides or {}).items():
+            set_setting(session, key, str(value))
+        thresholds = {
+            name: get_int_setting(session, key, 82)
+            for name, key in THRESHOLD_SETTINGS.items()
+        }
         sources: dict[str, NewsSource] = {}
         feeds: dict[tuple[str, str], FeedSubscription] = {}
         expected_by_database_id: dict[int, tuple[str, str, str]] = {}
@@ -149,14 +165,8 @@ def run_evaluation(
             )
     engine.dispose()
     result = evaluate_assignments(assignments)
-    serialized_traces = []
-    for trace in decision_traces:
-        serialized = trace.to_dict()
-        # Compatibility for consumers of reports produced before traces were
-        # typed. New integrations should use decision_reason.
-        serialized["rejection_reason"] = serialized["decision_reason"]
-        serialized_traces.append(serialized)
-    result["decision_traces"] = serialized_traces
+    result["thresholds"] = thresholds
+    result["decision_traces"] = [trace.to_dict() for trace in decision_traces]
     return result
 
 
