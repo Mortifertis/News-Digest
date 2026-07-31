@@ -42,6 +42,8 @@ class ReusableUrlGuardTrace:
     title_score: float
     full_text_score: float
     final_score: float
+    shared_anchors: tuple[str, ...]
+    shared_anchor_count: int
     threshold: int
     outcome: Literal["accepted", "rejected"]
 
@@ -82,6 +84,8 @@ def _guard_trace(
         title_score=guard.score.title_score,
         full_text_score=guard.score.full_text_score,
         final_score=guard.score.final_score,
+        shared_anchors=guard.shared_anchors,
+        shared_anchor_count=guard.shared_anchor_count,
         threshold=guard.threshold,
         outcome=guard.outcome.value,
     )
@@ -122,8 +126,6 @@ def cluster_articles(
         trace_values["reusable_url_guard"] = _guard_trace(
             exact_search.reusable_url_guard
         )
-        if exact is not None and exact.match_type == "exact_hash":
-            trace_values["reusable_url_guard"] = None
         if exact is not None:
             cluster = exact.cluster
             match_type = exact.match_type

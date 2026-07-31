@@ -1,3 +1,5 @@
+import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -40,6 +42,8 @@ class ReusableUrlGuardOutcome(StrEnum):
 class ReusableUrlGuardDecision:
     candidate: ExactCandidate
     score: ArticlePairScore
+    shared_anchors: tuple[str, ...]
+    shared_anchor_count: int
     threshold: int
     outcome: ReusableUrlGuardOutcome
 
@@ -113,6 +117,57 @@ def score_article_pair(
     )
 
 
+@dataclass(frozen=True)
+class ReusableUrlContentEvidence:
+    shared_anchors: tuple[str, ...]
+    shared_anchor_count: int
+    pair_score: ArticlePairScore
+
+
+_ANCHOR_PATTERN = re.compile(r"[^\W_]+(?:-[^\W_]+)*", re.UNICODE)
+_ANCHOR_STOP_WORDS = frozenset(
+    {
+        "live", "liveblog", "breaking", "latest", "update", "updates",
+        "direct", "directe", "urgent", "прямой", "эфир", "срочно",
+        "обновление", "the", "with", "from", "that", "this", "dans",
+        "pour", "avec", "sont", "который", "после",
+    }
+)
+
+
+def _event_anchors(article: Article) -> dict[str, set[str]]:
+    text = unicodedata.normalize(
+        "NFKC", f"{article.title} {article.summary}"
+    ).lower()
+    anchors: dict[str, set[str]] = {}
+    for token in _ANCHOR_PATTERN.findall(text):
+        if len(token) < 4 or token in _ANCHOR_STOP_WORDS:
+            continue
+        key = token if len(token) <= 5 or "-" in token else token[:5]
+        anchors.setdefault(key, set()).add(token)
+    return anchors
+
+
+def reusable_url_content_evidence(
+    article: Article,
+    candidate: Article,
+) -> ReusableUrlContentEvidence:
+    """Return deterministic content and anchor evidence for a rolling URL."""
+    article_anchors = _event_anchors(article)
+    candidate_anchors = _event_anchors(candidate)
+    shared = tuple(
+        sorted(
+            min(article_anchors[key] | candidate_anchors[key])
+            for key in article_anchors.keys() & candidate_anchors.keys()
+        )
+    )
+    return ReusableUrlContentEvidence(
+        shared_anchors=shared,
+        shared_anchor_count=len(shared),
+        pair_score=score_article_pair(article, candidate),
+    )
+
+
 def _exact_duplicate_query(
     session: Session,
     article: Article,
@@ -178,17 +233,24 @@ def find_exact_match_diagnostics(
             match_type="reusable_url",
             time_delta_hours=exact_candidate.time_delta_hours,
         )
-        score = score_article_pair(article, candidate)
+        evidence = reusable_url_content_evidence(article, candidate)
+        score = evidence.pair_score
         threshold = get_int_setting(
-            session, "reusable_url_similarity_threshold", 60
+            session, "reusable_url_similarity_threshold", 40
         )
         outcome = (
             ReusableUrlGuardOutcome.ACCEPTED
-            if score.final_score >= threshold
+            if evidence.shared_anchor_count >= 2
+            and score.final_score >= threshold
             else ReusableUrlGuardOutcome.REJECTED
         )
         guard = ReusableUrlGuardDecision(
-            reusable_candidate, score, threshold, outcome
+            reusable_candidate,
+            score,
+            evidence.shared_anchors,
+            evidence.shared_anchor_count,
+            threshold,
+            outcome,
         )
         if outcome is ReusableUrlGuardOutcome.ACCEPTED:
             return ExactSearchResult(reusable_candidate, guard)

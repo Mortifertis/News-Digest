@@ -69,3 +69,7 @@ python -m app.evaluation.split_dataset
 
 Normal evaluation reports include per-article JSONL decision traces. A sweep
 prints a compact comparison table and does not impose a quality gate.
+
+Reusable canonical URLs include exact route segments such as `/live`,
+`/live/<slug>`, and `/news/live/<slug>`. Classification compares complete,
+decoded path segments; substrings such as `live-concert` are not reusable.
