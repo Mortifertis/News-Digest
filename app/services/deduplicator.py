@@ -1,5 +1,3 @@
-import re
-import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -11,6 +9,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Article, ClusterArticle, StoryCluster
+from app.services.content_evidence import (
+    EventMarkers,
+    extract_content_anchors,
+    extract_event_markers,
+    normalize_evidence_text,
+    shared_content_anchors,
+)
 from app.services.settings_service import get_int_setting
 from app.services.url_policy import is_reusable_canonical_url
 
@@ -85,6 +90,33 @@ class FuzzySearchResult:
     absence_reason: FuzzySearchReason | None
 
 
+@dataclass(frozen=True)
+class ShortTextEvidence:
+    title_score: float
+    shared_anchors: tuple[str, ...]
+    shared_markers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ShortTextCandidate:
+    cluster: StoryCluster
+    article: Article
+    evidence: ShortTextEvidence
+    time_delta_hours: float
+
+
+class ShortTextSearchReason(StrEnum):
+    TITLE_TOO_SHORT = "short_title_too_short"
+    INSUFFICIENT_EVIDENCE = "short_text_insufficient_evidence"
+    NO_CANDIDATE_IN_WINDOW = "short_text_no_candidate_in_window"
+
+
+@dataclass(frozen=True)
+class ShortTextSearchResult:
+    candidate: ShortTextCandidate | None
+    absence_reason: ShortTextSearchReason | None
+
+
 def article_text(article: Article) -> str:
     return f"{article.normalized_title} {article.normalized_summary}".strip()
 
@@ -124,43 +156,12 @@ class ReusableUrlContentEvidence:
     pair_score: ArticlePairScore
 
 
-_ANCHOR_PATTERN = re.compile(r"[^\W_]+(?:-[^\W_]+)*", re.UNICODE)
-_ANCHOR_STOP_WORDS = frozenset(
-    {
-        "live", "liveblog", "breaking", "latest", "update", "updates",
-        "direct", "directe", "urgent", "прямой", "эфир", "срочно",
-        "обновление", "the", "with", "from", "that", "this", "dans",
-        "pour", "avec", "sont", "который", "после",
-    }
-)
-
-
-def _event_anchors(article: Article) -> dict[str, set[str]]:
-    text = unicodedata.normalize(
-        "NFKC", f"{article.title} {article.summary}"
-    ).lower()
-    anchors: dict[str, set[str]] = {}
-    for token in _ANCHOR_PATTERN.findall(text):
-        if len(token) < 4 or token in _ANCHOR_STOP_WORDS:
-            continue
-        key = token if len(token) <= 5 or "-" in token else token[:5]
-        anchors.setdefault(key, set()).add(token)
-    return anchors
-
-
 def reusable_url_content_evidence(
     article: Article,
     candidate: Article,
 ) -> ReusableUrlContentEvidence:
     """Return deterministic content and anchor evidence for a rolling URL."""
-    article_anchors = _event_anchors(article)
-    candidate_anchors = _event_anchors(candidate)
-    shared = tuple(
-        sorted(
-            min(article_anchors[key] | candidate_anchors[key])
-            for key in article_anchors.keys() & candidate_anchors.keys()
-        )
-    )
+    shared = shared_content_anchors(article, candidate)
     return ReusableUrlContentEvidence(
         shared_anchors=shared,
         shared_anchor_count=len(shared),
@@ -255,9 +256,6 @@ def find_exact_match_diagnostics(
         if outcome is ReusableUrlGuardOutcome.ACCEPTED:
             return ExactSearchResult(reusable_candidate, guard)
 
-    min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
-    if len(article_text(article)) < min_length:
-        return ExactSearchResult(None, guard)
     row = session.execute(
         _exact_duplicate_query(
             session,
@@ -282,6 +280,93 @@ def find_exact_match_diagnostics(
         ),
         guard,
     )
+
+
+def _shared_markers(
+    first: EventMarkers,
+    second: EventMarkers,
+) -> tuple[str, ...]:
+    for left, right in (
+        (first.quarters, second.quarters),
+        (first.years, second.years),
+        (first.percentages, second.percentages),
+    ):
+        if left and right and not set(left) & set(right):
+            return ()
+    return tuple(sorted(set(first.values) & set(second.values)))
+
+
+def find_short_text_candidate_diagnostics(
+    session: Session,
+    article: Article,
+) -> ShortTextSearchResult:
+    title = normalize_evidence_text(article.title).strip()
+    if len(title) < 20:
+        return ShortTextSearchResult(
+            None, ShortTextSearchReason.TITLE_TOO_SHORT
+        )
+    if extract_content_anchors(article.title, article.summary).count < 2:
+        return ShortTextSearchResult(
+            None, ShortTextSearchReason.INSUFFICIENT_EVIDENCE
+        )
+    window = get_int_setting(
+        session, "short_text_candidate_window_hours", 24
+    )
+    event_time = article_event_time(article)
+    since = event_time - timedelta(hours=window)
+    until = event_time + timedelta(hours=window)
+    clusters = _candidate_clusters(session, article, since, until)
+    if not clusters:
+        return ShortTextSearchResult(
+            None, ShortTextSearchReason.NO_CANDIDATE_IN_WINDOW
+        )
+    threshold = get_int_setting(
+        session, "short_text_title_similarity_threshold", 95
+    )
+    markers = extract_event_markers(
+        article.title, article.summary, article.language
+    )
+    accepted: list[ShortTextCandidate] = []
+    for cluster in clusters:
+        for candidate in _cluster_articles(
+            session, cluster, article, since, until
+        ):
+            if len(normalize_evidence_text(candidate.title).strip()) < 20:
+                continue
+            anchors = shared_content_anchors(article, candidate)
+            candidate_markers = extract_event_markers(
+                candidate.title, candidate.summary, candidate.language
+            )
+            shared_markers = _shared_markers(markers, candidate_markers)
+            score = float(fuzz.token_set_ratio(title, candidate.title))
+            time_delta = _time_delta_hours(article, candidate)
+            high_title = (
+                score >= threshold and len(anchors) >= 2
+                and time_delta > 0
+            )
+            marker_supported = (
+                score >= 20 and len(anchors) >= 1
+                and len(shared_markers) >= 1
+            )
+            if high_title or marker_supported:
+                accepted.append(ShortTextCandidate(
+                    cluster, candidate,
+                    ShortTextEvidence(score, anchors, shared_markers),
+                    time_delta,
+                ))
+    if not accepted:
+        return ShortTextSearchResult(
+            None, ShortTextSearchReason.INSUFFICIENT_EVIDENCE
+        )
+    accepted.sort(key=lambda item: (
+        -len(item.evidence.shared_markers),
+        -len(item.evidence.shared_anchors),
+        -item.evidence.title_score,
+        item.time_delta_hours,
+        -article_event_time(item.article).timestamp(),
+        item.article.id,
+    ))
+    return ShortTextSearchResult(accepted[0], None)
 
 
 def _time_delta_hours(article: Article, candidate: Article) -> float:

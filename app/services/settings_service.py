@@ -119,6 +119,22 @@ SETTING_SPECS = (
         ("50", "100", "150", "200"),
     ),
     SettingSpec(
+        "short_text_candidate_window_hours",
+        "Clustering",
+        "Short-text candidate window",
+        "24",
+        min_value=1,
+        max_value=168,
+    ),
+    SettingSpec(
+        "short_text_title_similarity_threshold",
+        "Clustering",
+        "Short-text title similarity threshold",
+        "95",
+        min_value=60,
+        max_value=95,
+    ),
+    SettingSpec(
         "items_per_page",
         "Display",
         "Items per page",
