@@ -12,12 +12,13 @@ from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.deduplicator import (
     SHORT_TEXT_MARKER_SCORE_FLOOR,
     ExactSearchResult,
+    FuzzyCandidate,
+    FuzzyCandidateEvaluation,
     ReusableUrlGuardDecision,
     ShortTextCandidate,
     ShortTextCandidateEvaluation,
     article_text,
     decide_fuzzy_match,
-    find_best_fuzzy_candidate,
     find_exact_match_diagnostics,
     find_fuzzy_candidate_diagnostics,
     find_short_text_candidate_diagnostics,
@@ -42,6 +43,8 @@ class DecisionReason(StrEnum):
     SHORT_TITLE_TOO_SHORT = "short_title_too_short"
     SHORT_TEXT_INSUFFICIENT_EVIDENCE = "short_text_insufficient_evidence"
     SHORT_TEXT_NO_CANDIDATE_IN_WINDOW = "short_text_no_candidate_in_window"
+    REUSABLE_URL_MARKER_CONFLICT = "reusable_url_marker_conflict"
+    FUZZY_MARKER_CONFLICT = "fuzzy_marker_conflict"
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,25 @@ class ReusableUrlGuardTrace:
     shared_anchor_count: int
     threshold: int
     outcome: Literal["accepted", "rejected"]
+    input_markers: tuple[str, ...]
+    candidate_markers: tuple[str, ...]
+    shared_identity_markers: tuple[str, ...]
+    conflicting_marker_categories: tuple[str, ...]
+    shared_numbers: tuple[str, ...]
+    differing_numbers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FuzzyMarkerTrace:
+    candidate_cluster_id: int
+    candidate_article_id: str
+    input_markers: tuple[str, ...]
+    candidate_markers: tuple[str, ...]
+    shared_identity_markers: tuple[str, ...]
+    conflicting_marker_categories: tuple[str, ...]
+    shared_numbers: tuple[str, ...]
+    differing_numbers: tuple[str, ...]
+    outcome: Literal["compatible", "conflict"]
 
 
 @dataclass(frozen=True)
@@ -89,6 +111,7 @@ class DecisionTrace:
     text_length: int
     reusable_url_guard: ReusableUrlGuardTrace | None = None
     short_text_evidence: ShortTextTrace | None = None
+    fuzzy_marker_evidence: FuzzyMarkerTrace | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Return a deterministic, JSON-compatible representation."""
@@ -104,6 +127,8 @@ def _guard_trace(
 ) -> ReusableUrlGuardTrace | None:
     if guard is None:
         return None
+    markers = guard.marker_evidence
+    comparison = markers.comparison
     return ReusableUrlGuardTrace(
         candidate_cluster_id=guard.candidate.cluster.id,
         candidate_article_id=_article_identifier(guard.candidate.article),
@@ -114,6 +139,38 @@ def _guard_trace(
         shared_anchor_count=guard.shared_anchor_count,
         threshold=guard.threshold,
         outcome=guard.outcome.value,
+        input_markers=markers.input_markers.values,
+        candidate_markers=markers.candidate_markers.values,
+        shared_identity_markers=comparison.shared_identity_markers,
+        conflicting_marker_categories=tuple(
+            category.value for category in comparison.conflicting_categories
+        ),
+        shared_numbers=comparison.shared_numbers,
+        differing_numbers=comparison.differing_numbers,
+    )
+
+
+def _fuzzy_marker_trace(
+    candidate: FuzzyCandidate | None,
+    rejected: FuzzyCandidateEvaluation | None,
+) -> FuzzyMarkerTrace | None:
+    evaluated = candidate or rejected
+    if evaluated is None:
+        return None
+    markers = evaluated.marker_evidence
+    comparison = markers.comparison
+    return FuzzyMarkerTrace(
+        candidate_cluster_id=evaluated.cluster.id,
+        candidate_article_id=_article_identifier(evaluated.article),
+        input_markers=markers.input_markers.values,
+        candidate_markers=markers.candidate_markers.values,
+        shared_identity_markers=comparison.shared_identity_markers,
+        conflicting_marker_categories=tuple(
+            category.value for category in comparison.conflicting_categories
+        ),
+        shared_numbers=comparison.shared_numbers,
+        differing_numbers=comparison.differing_numbers,
+        outcome="compatible" if candidate else "conflict",
     )
 
 
@@ -185,6 +242,7 @@ def cluster_articles(
             "text_length": len(article_text(article)),
             "reusable_url_guard": None,
             "short_text_evidence": None,
+            "fuzzy_marker_evidence": None,
         }
         exact_search: ExactSearchResult = find_exact_match_diagnostics(
             session, article
@@ -259,22 +317,18 @@ def cluster_articles(
                 )
             else:
                 cluster = None
-            if decision_traces is None:
-                candidate = (
-                    None if is_short
-                    else find_best_fuzzy_candidate(session, article)
-                )
+            if is_short:
+                candidate = None
+                best_rejected = None
                 absence_reason = None
             else:
-                if is_short:
-                    candidate = None
-                    absence_reason = None
-                else:
-                    search = find_fuzzy_candidate_diagnostics(
-                        session, article
-                    )
-                    candidate = search.candidate
-                    absence_reason = search.absence_reason
+                search = find_fuzzy_candidate_diagnostics(session, article)
+                candidate = search.candidate
+                best_rejected = search.best_rejected
+                absence_reason = search.absence_reason
+                trace_values["fuzzy_marker_evidence"] = (
+                    _fuzzy_marker_trace(candidate, best_rejected)
+                )
             if candidate is not None:
                 delta = article.published_at or article.created_at
                 candidate_time = (
@@ -328,6 +382,12 @@ def cluster_articles(
                     else (
                         DecisionReason(short_reason)
                         if short_reason is not None
+                        else DecisionReason.FUZZY_MARKER_CONFLICT
+                        if absence_reason == "all_candidates_marker_conflict"
+                        else DecisionReason.REUSABLE_URL_MARKER_CONFLICT
+                        if exact_search.reusable_url_guard is not None
+                        and exact_search.reusable_url_guard.marker_evidence
+                        .comparison.conflicting_categories
                         else DecisionReason.REUSABLE_URL_CONTENT_REJECTED
                         if exact_search.reusable_url_guard is not None
                         else DecisionReason(

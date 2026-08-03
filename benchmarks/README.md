@@ -89,3 +89,18 @@ prints a compact comparison table and does not impose a quality gate.
 Reusable canonical URLs include exact route segments such as `/live`,
 `/live/<slug>`, and `/news/live/<slug>`. Classification compares complete,
 decoded path segments; substrings such as `live-concert` are not reusable.
+
+## Structured event markers
+
+Content matching recognizes explicit ISO (`2026-03-15`), dotted European
+(`15.03.2026`), and named English, French, and Russian calendar dates, both
+with and without a year. Quarters, years, percentages, and explicit dates are
+identity markers: disjoint values in a category veto reusable-URL, short-text,
+and ordinary fuzzy content matching when both articles provide that category.
+
+Generic numeric counts are retained in decision traces for diagnosis, but are
+not hard conflicts: a count can legitimately change as a story develops. A
+rejected fuzzy candidate is removed before ranking, so a lower-scoring,
+marker-compatible candidate can still match. When every candidate conflicts,
+the best rejection is preserved only in the nested `fuzzy_marker_evidence`
+trace; the main candidate provenance remains empty.

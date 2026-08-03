@@ -1,3 +1,5 @@
+import pytest
+
 from app.db.models import Article
 from app.services.content_evidence import (
     EventMarkers,
@@ -42,8 +44,12 @@ def test_english_anchor_stemming_is_conservative() -> None:
 
 
 def test_marker_values_are_typed_and_conflicts_are_per_category() -> None:
-    first = EventMarkers(("q2",), ("2026",), ("4.6",))
-    second = EventMarkers(("q1",), ("2026",), ("8.2",))
+    first = EventMarkers(
+        quarters=("q2",), years=("2026",), percentages=("4.6",)
+    )
+    second = EventMarkers(
+        quarters=("q1",), years=("2026",), percentages=("8.2",)
+    )
 
     comparison = compare_event_markers(first, second)
 
@@ -75,3 +81,48 @@ def test_jobs_and_jobless_share_an_anchor() -> None:
     jobless = Article(title="Jobless rate", summary="")
 
     assert shared_content_anchors(jobs, jobless) == ("jobless",)
+
+
+@pytest.mark.parametrize(
+    ("language", "value", "expected"),
+    [
+        ("en", "2026-03-15", "2026-03-15"),
+        ("en", "15.03.2026", "2026-03-15"),
+        ("en", "March 15, 2026", "2026-03-15"),
+        ("en", "15 March 2026", "2026-03-15"),
+        ("fr", "15 mars 2026", "2026-03-15"),
+        ("ru", "15 марта 2026", "2026-03-15"),
+        ("en", "March 15", "03-15"),
+        ("fr", "15 mars", "03-15"),
+        ("ru", "15 марта", "03-15"),
+    ],
+)
+def test_explicit_dates_are_normalized(
+    language: str,
+    value: str,
+    expected: str,
+) -> None:
+    markers = extract_event_markers(value, "", language)
+
+    assert markers.dates == (expected,)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["31.02.2026", "03/04/2026", "today", "hier", "завтра"],
+)
+def test_invalid_ambiguous_and_relative_dates_are_ignored(value: str) -> None:
+    assert extract_event_markers(value, "", "en").dates == ()
+
+
+def test_generic_numbers_are_normalized_and_category_components_excluded(
+) -> None:
+    markers = extract_event_markers(
+        "Q2 report: 7,0 cases, 4.5% on 2026-03-15 in 2025",
+        "",
+        "en",
+    )
+
+    assert markers.numbers == ("7",)
+    assert "number:7" in markers.values
+    assert markers.values == tuple(sorted(markers.values))
