@@ -10,9 +10,11 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.deduplicator import (
+    SHORT_TEXT_MARKER_SCORE_FLOOR,
     ExactSearchResult,
     ReusableUrlGuardDecision,
     ShortTextCandidate,
+    ShortTextCandidateEvaluation,
     article_text,
     decide_fuzzy_match,
     find_best_fuzzy_candidate,
@@ -62,7 +64,12 @@ class ShortTextTrace:
     title_score: float | None
     shared_anchors: tuple[str, ...]
     shared_markers: tuple[str, ...]
-    threshold: int
+    conflicting_marker_categories: tuple[str, ...]
+    high_title_threshold: int
+    marker_supported_floor: int
+    effective_threshold: float | None
+    acceptance_mode: Literal["high_title", "marker_supported"] | None
+    rejection_reasons: tuple[str, ...]
     outcome: Literal["accepted", "rejected"]
 
 
@@ -112,22 +119,40 @@ def _guard_trace(
 
 def _short_trace(
     candidate: ShortTextCandidate | None,
+    best_rejected: ShortTextCandidateEvaluation | None,
     threshold: int,
     outcome: Literal["accepted", "rejected"],
 ) -> ShortTextTrace:
+    evaluated = candidate or best_rejected
+    evidence = candidate.evidence if candidate else best_rejected
     return ShortTextTrace(
-        candidate_cluster_id=(candidate.cluster.id if candidate else None),
+        candidate_cluster_id=(evaluated.cluster.id if evaluated else None),
         candidate_article_id=(
-            _article_identifier(candidate.article) if candidate else None
+            _article_identifier(evaluated.article) if evaluated else None
         ),
-        title_score=(candidate.evidence.title_score if candidate else None),
+        title_score=(evidence.title_score if evidence else None),
         shared_anchors=(
-            candidate.evidence.shared_anchors if candidate else ()
+            evidence.shared_anchors if evidence else ()
         ),
         shared_markers=(
-            candidate.evidence.shared_markers if candidate else ()
+            evidence.shared_markers if evidence else ()
         ),
-        threshold=threshold,
+        conflicting_marker_categories=(
+            evidence.conflicting_marker_categories if evidence else ()
+        ),
+        high_title_threshold=threshold,
+        marker_supported_floor=SHORT_TEXT_MARKER_SCORE_FLOOR,
+        effective_threshold=(
+            evidence.effective_threshold if evidence else None
+        ),
+        acceptance_mode=(
+            evidence.acceptance_mode.value
+            if evidence and evidence.acceptance_mode
+            else None
+        ),
+        rejection_reasons=(
+            best_rejected.rejection_reasons if best_rejected else ()
+        ),
         outcome=outcome,
     )
 
@@ -211,6 +236,7 @@ def cluster_articles(
                 )
                 trace_values["short_text_evidence"] = _short_trace(
                     short_candidate,
+                    short_search.best_rejected,
                     short_threshold,
                     "accepted" if short_candidate else "rejected",
                 )

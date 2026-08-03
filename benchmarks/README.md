@@ -75,6 +75,13 @@ shared structured event marker, a shared anchor, and a conservative title
 score floor. Quarters, years, and percentages are normalized; conflicting
 marker categories cannot support a match. This policy does not alter long
 text fuzzy scoring and does not perform general numeric conflict detection.
+For a short exact-hash match, both articles must independently have a title
+of at least 20 normalized characters and at least two title/summary content
+anchors; a summary is not mandatory. Accepted diagnostics explicitly report
+whether the effective path was `high_title` (the configured title threshold)
+or `marker_supported` (the fixed score floor). Rejected diagnostics retain
+the deterministically best candidate, typed markers, conflict categories,
+both thresholds, and all applicable rejection reasons.
 
 Normal evaluation reports include per-article JSONL decision traces. A sweep
 prints a compact comparison table and does not impose a quality gate.

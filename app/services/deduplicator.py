@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -10,14 +12,30 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.content_evidence import (
-    EventMarkers,
-    extract_content_anchors,
+    compare_event_markers,
+    evaluate_short_content_quality,
     extract_event_markers,
     normalize_evidence_text,
     shared_content_anchors,
 )
 from app.services.settings_service import get_int_setting
 from app.services.url_policy import is_reusable_canonical_url
+
+SHORT_TEXT_MARKER_SCORE_FLOOR = 20
+
+
+class ShortTextAcceptanceMode(StrEnum):
+    HIGH_TITLE = "high_title"
+    MARKER_SUPPORTED = "marker_supported"
+
+
+class ShortTextRejectionReason(StrEnum):
+    CANDIDATE_TITLE_TOO_SHORT = "candidate_title_too_short"
+    INSUFFICIENT_SHARED_ANCHORS = "insufficient_shared_anchors"
+    NO_SHARED_MARKER = "no_shared_marker"
+    MARKER_CONFLICT = "marker_conflict"
+    HIGH_TITLE_BELOW_THRESHOLD = "high_title_below_threshold"
+    MARKER_SCORE_BELOW_FLOOR = "marker_score_below_floor"
 
 
 @dataclass(frozen=True)
@@ -95,6 +113,9 @@ class ShortTextEvidence:
     title_score: float
     shared_anchors: tuple[str, ...]
     shared_markers: tuple[str, ...]
+    conflicting_marker_categories: tuple[str, ...]
+    acceptance_mode: ShortTextAcceptanceMode | None
+    effective_threshold: float
 
 
 @dataclass(frozen=True)
@@ -114,7 +135,24 @@ class ShortTextSearchReason(StrEnum):
 @dataclass(frozen=True)
 class ShortTextSearchResult:
     candidate: ShortTextCandidate | None
+    best_rejected: ShortTextCandidateEvaluation | None
     absence_reason: ShortTextSearchReason | None
+
+
+@dataclass(frozen=True)
+class ShortTextCandidateEvaluation:
+    cluster: StoryCluster
+    article: Article
+    title_score: float
+    shared_anchors: tuple[str, ...]
+    shared_markers: tuple[str, ...]
+    conflicting_marker_categories: tuple[str, ...]
+    time_delta_hours: float
+    high_title_passed: bool
+    marker_supported_passed: bool
+    acceptance_mode: ShortTextAcceptanceMode | None
+    effective_threshold: float
+    rejection_reasons: tuple[str, ...]
 
 
 def article_text(article: Article) -> str:
@@ -256,7 +294,7 @@ def find_exact_match_diagnostics(
         if outcome is ReusableUrlGuardOutcome.ACCEPTED:
             return ExactSearchResult(reusable_candidate, guard)
 
-    row = session.execute(
+    hash_rows = session.execute(
         _exact_duplicate_query(
             session,
             article,
@@ -267,33 +305,32 @@ def find_exact_match_diagnostics(
         )
         .join(StoryCluster, StoryCluster.id == ClusterArticle.cluster_id)
         .with_only_columns(Article, StoryCluster)
-    ).first()
-    if row is None:
-        return ExactSearchResult(None, guard)
-    candidate, cluster = row
-    return ExactSearchResult(
-        ExactCandidate(
-            cluster=cluster,
-            article=candidate,
-            match_type="exact_hash",
-            time_delta_hours=_time_delta_hours(article, candidate),
-        ),
-        guard,
+        .limit(None)
+    ).all()
+    minimum = get_int_setting(session, "min_text_length_for_fuzzy", 100)
+    input_quality = evaluate_short_content_quality(
+        article.title, article.summary
     )
-
-
-def _shared_markers(
-    first: EventMarkers,
-    second: EventMarkers,
-) -> tuple[str, ...]:
-    for left, right in (
-        (first.quarters, second.quarters),
-        (first.years, second.years),
-        (first.percentages, second.percentages),
-    ):
-        if left and right and not set(left) & set(right):
-            return ()
-    return tuple(sorted(set(first.values) & set(second.values)))
+    for candidate, cluster in hash_rows:
+        if len(article_text(article)) < minimum:
+            candidate_quality = evaluate_short_content_quality(
+                candidate.title, candidate.summary
+            )
+            if (
+                not input_quality.informative
+                or not candidate_quality.informative
+            ):
+                continue
+        return ExactSearchResult(
+            ExactCandidate(
+                cluster=cluster,
+                article=candidate,
+                match_type="exact_hash",
+                time_delta_hours=_time_delta_hours(article, candidate),
+            ),
+            guard,
+        )
+    return ExactSearchResult(None, guard)
 
 
 def find_short_text_candidate_diagnostics(
@@ -301,13 +338,14 @@ def find_short_text_candidate_diagnostics(
     article: Article,
 ) -> ShortTextSearchResult:
     title = normalize_evidence_text(article.title).strip()
-    if len(title) < 20:
+    quality = evaluate_short_content_quality(article.title, article.summary)
+    if quality.normalized_title_length < 20:
         return ShortTextSearchResult(
-            None, ShortTextSearchReason.TITLE_TOO_SHORT
+            None, None, ShortTextSearchReason.TITLE_TOO_SHORT
         )
-    if extract_content_anchors(article.title, article.summary).count < 2:
+    if not quality.informative:
         return ShortTextSearchResult(
-            None, ShortTextSearchReason.INSUFFICIENT_EVIDENCE
+            None, None, ShortTextSearchReason.INSUFFICIENT_EVIDENCE
         )
     window = get_int_setting(
         session, "short_text_candidate_window_hours", 24
@@ -318,7 +356,7 @@ def find_short_text_candidate_diagnostics(
     clusters = _candidate_clusters(session, article, since, until)
     if not clusters:
         return ShortTextSearchResult(
-            None, ShortTextSearchReason.NO_CANDIDATE_IN_WINDOW
+            None, None, ShortTextSearchReason.NO_CANDIDATE_IN_WINDOW
         )
     threshold = get_int_setting(
         session, "short_text_title_similarity_threshold", 95
@@ -327,36 +365,96 @@ def find_short_text_candidate_diagnostics(
         article.title, article.summary, article.language
     )
     accepted: list[ShortTextCandidate] = []
+    rejected: list[ShortTextCandidateEvaluation] = []
     for cluster in clusters:
         for candidate in _cluster_articles(
             session, cluster, article, since, until
         ):
-            if len(normalize_evidence_text(candidate.title).strip()) < 20:
-                continue
+            candidate_quality = evaluate_short_content_quality(
+                candidate.title, candidate.summary
+            )
             anchors = shared_content_anchors(article, candidate)
             candidate_markers = extract_event_markers(
                 candidate.title, candidate.summary, candidate.language
             )
-            shared_markers = _shared_markers(markers, candidate_markers)
-            score = float(fuzz.token_set_ratio(title, candidate.title))
+            marker_comparison = compare_event_markers(
+                markers, candidate_markers
+            )
+            shared_markers = marker_comparison.shared
+            conflicts = tuple(
+                category.value
+                for category in marker_comparison.conflicting_categories
+            )
+            candidate_title = normalize_evidence_text(
+                candidate.title
+            ).strip()
+            score = float(fuzz.token_set_ratio(title, candidate_title))
             time_delta = _time_delta_hours(article, candidate)
             high_title = (
                 score >= threshold and len(anchors) >= 2
-                and time_delta > 0
+                and not conflicts and candidate_quality.informative
+                and title != candidate_title
             )
             marker_supported = (
-                score >= 20 and len(anchors) >= 1
+                score >= SHORT_TEXT_MARKER_SCORE_FLOOR
+                and len(anchors) >= 1
                 and len(shared_markers) >= 1
+                and not conflicts
+                and candidate_quality.normalized_title_length >= 20
+            )
+            mode = (
+                ShortTextAcceptanceMode.HIGH_TITLE
+                if high_title
+                else ShortTextAcceptanceMode.MARKER_SUPPORTED
+                if marker_supported
+                else None
+            )
+            effective_threshold = float(
+                threshold if mode is ShortTextAcceptanceMode.HIGH_TITLE
+                else SHORT_TEXT_MARKER_SCORE_FLOOR
+            )
+            reasons: list[str] = []
+            if candidate_quality.normalized_title_length < 20:
+                reasons.append(
+                    ShortTextRejectionReason.CANDIDATE_TITLE_TOO_SHORT
+                )
+            if len(anchors) < 2:
+                reasons.append(
+                    ShortTextRejectionReason.INSUFFICIENT_SHARED_ANCHORS
+                )
+            if not shared_markers:
+                reasons.append(ShortTextRejectionReason.NO_SHARED_MARKER)
+            if conflicts:
+                reasons.append(ShortTextRejectionReason.MARKER_CONFLICT)
+            if score < threshold:
+                reasons.append(
+                    ShortTextRejectionReason.HIGH_TITLE_BELOW_THRESHOLD
+                )
+            if score < SHORT_TEXT_MARKER_SCORE_FLOOR:
+                reasons.append(
+                    ShortTextRejectionReason.MARKER_SCORE_BELOW_FLOOR
+                )
+            evaluation = ShortTextCandidateEvaluation(
+                cluster, candidate, score, anchors, shared_markers,
+                conflicts, time_delta, high_title, marker_supported,
+                mode, effective_threshold, tuple(reasons),
             )
             if high_title or marker_supported:
                 accepted.append(ShortTextCandidate(
                     cluster, candidate,
-                    ShortTextEvidence(score, anchors, shared_markers),
+                    ShortTextEvidence(
+                        score, anchors, shared_markers, conflicts, mode,
+                        effective_threshold,
+                    ),
                     time_delta,
                 ))
+            else:
+                rejected.append(evaluation)
     if not accepted:
+        rejected.sort(key=_short_evaluation_rank)
         return ShortTextSearchResult(
-            None, ShortTextSearchReason.INSUFFICIENT_EVIDENCE
+            None, rejected[0] if rejected else None,
+            ShortTextSearchReason.INSUFFICIENT_EVIDENCE,
         )
     accepted.sort(key=lambda item: (
         -len(item.evidence.shared_markers),
@@ -366,7 +464,21 @@ def find_short_text_candidate_diagnostics(
         -article_event_time(item.article).timestamp(),
         item.article.id,
     ))
-    return ShortTextSearchResult(accepted[0], None)
+    return ShortTextSearchResult(accepted[0], None, None)
+
+
+def _short_evaluation_rank(
+    item: ShortTextCandidateEvaluation,
+) -> tuple[float | int | str, ...]:
+    return (
+        len(item.conflicting_marker_categories),
+        -len(item.shared_markers),
+        -len(item.shared_anchors),
+        -item.title_score,
+        item.time_delta_hours,
+        -article_event_time(item.article).timestamp(),
+        item.article.id,
+    )
 
 
 def _time_delta_hours(article: Article, candidate: Article) -> float:
