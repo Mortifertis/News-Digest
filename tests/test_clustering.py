@@ -407,7 +407,7 @@ def test_exact_matching_requires_same_language(session: Session) -> None:
     assert memberships(session)[1].match_type == "new_cluster"
 
 
-def test_short_text_exact_hash_precedes_evidence_search(
+def test_generic_short_text_exact_hash_is_rejected(
     session: Session,
 ) -> None:
     add_article(
@@ -422,7 +422,7 @@ def test_short_text_exact_hash_precedes_evidence_search(
 
     cluster_articles(session)
 
-    assert memberships(session)[1].match_type == "exact_hash"
+    assert memberships(session)[1].match_type == "new_cluster"
 
 
 def test_fuzzy_candidates_use_publication_time(session: Session) -> None:

@@ -2,6 +2,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import StrEnum
 
 from app.db.models import Article
 
@@ -33,9 +34,31 @@ class EventMarkers:
 
     @property
     def values(self) -> tuple[str, ...]:
-        return tuple(sorted(set(
-            self.quarters + self.years + self.percentages
-        )))
+        values = (
+            *(f"quarter:{value}" for value in self.quarters),
+            *(f"year:{value}" for value in self.years),
+            *(f"percentage:{value}" for value in self.percentages),
+        )
+        return tuple(sorted(set(values)))
+
+
+class MarkerCategory(StrEnum):
+    QUARTER = "quarter"
+    YEAR = "year"
+    PERCENTAGE = "percentage"
+
+
+@dataclass(frozen=True)
+class MarkerComparison:
+    shared: tuple[str, ...]
+    conflicting_categories: tuple[MarkerCategory, ...]
+
+
+@dataclass(frozen=True)
+class ShortContentQuality:
+    normalized_title_length: int
+    anchor_count: int
+    informative: bool
 
 
 def normalize_evidence_text(value: str) -> str:
@@ -51,6 +74,11 @@ def _english_stem(token: str) -> str:
 
 def _anchor_key(token: str) -> str:
     token = _english_stem(token)
+    token = "".join(
+        character
+        for character in unicodedata.normalize("NFKD", token)
+        if not unicodedata.combining(character)
+    )
     return token if len(token) <= 5 or "-" in token else token[:5]
 
 
@@ -69,6 +97,38 @@ def extract_content_anchors(title: str, summary: str) -> ContentAnchors:
     return ContentAnchors(tuple(
         sorted(min(words) for words in anchors.values())
     ))
+
+
+def evaluate_short_content_quality(
+    title: str,
+    summary: str,
+) -> ShortContentQuality:
+    title_length = len(normalize_evidence_text(title).strip())
+    anchor_count = extract_content_anchors(title, summary).count
+    return ShortContentQuality(
+        normalized_title_length=title_length,
+        anchor_count=anchor_count,
+        informative=title_length >= 20 and anchor_count >= 2,
+    )
+
+
+def compare_event_markers(
+    first: EventMarkers,
+    second: EventMarkers,
+) -> MarkerComparison:
+    shared: list[str] = []
+    conflicts: list[MarkerCategory] = []
+    categories = (
+        (MarkerCategory.QUARTER, first.quarters, second.quarters),
+        (MarkerCategory.YEAR, first.years, second.years),
+        (MarkerCategory.PERCENTAGE, first.percentages, second.percentages),
+    )
+    for category, left, right in categories:
+        intersection = set(left) & set(right)
+        shared.extend(f"{category.value}:{value}" for value in intersection)
+        if left and right and not intersection:
+            conflicts.append(category)
+    return MarkerComparison(tuple(sorted(shared)), tuple(conflicts))
 
 
 def shared_content_anchors(

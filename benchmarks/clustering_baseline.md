@@ -81,8 +81,8 @@ matching.
 
 ## Short-text evidence experiment
 
-The experiment used the post-PR-20 base
-`55827acd5890efb4d97fe3fa4187bc71039c04c2` and only the adversarial dev
+The experiment used the PR 21 base
+`dda792729acb5fa615f99c033dc1c148b6ac38da` and only the adversarial dev
 partition. Marker-supported score floors 20, 25, 30, 35, 40, 45, and 50 were
 tested. A floor of 20 and a conservative high-title threshold of 95 were
 selected: this was the highest-recall combination with no short-text false
@@ -96,3 +96,27 @@ the full adversarial corpus was run.
 | `short_text` before | 1.000 | 0.000 | 0.000 | 0 | 3 |
 | `short_text` after | 1.000 | 1.000 | 1.000 | 0 | 0 |
 | `reused_live_url` after | 1.000 | 1.000 | 1.000 | 0 | 0 |
+
+## Short-text contract hardening
+
+This corrective run is based on PR 21 commit
+`dda792729acb5fa615f99c033dc1c148b6ac38da`. It preserves the accepted
+short-text and reusable-URL assignments on the adversarial dev partition.
+Generic short exact hashes are no longer sufficient to merge articles;
+short hash matches now require an informative title and two anchors on both
+sides. Long exact-hash and long fuzzy behavior are unchanged.
+
+Short-text traces now distinguish high-title from marker-supported matches,
+record the effective threshold, typed shared markers, marker-conflict
+categories, and the best rejected candidate with rejection reasons.
+
+| Result | Precision | Recall | F1 | False merges | False splits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dev before | 0.529 | 0.250 | 0.340 | 4 | 23 |
+| Dev after | 0.529 | 0.250 | 0.340 | 4 | 23 |
+| `short_text` after | 1.000 | 1.000 | 1.000 | 0 | 0 |
+| `reused_live_url` after | 1.000 | 1.000 | 1.000 | 0 | 0 |
+
+The smoke result remains precision, recall, and F1 1.000, with no false
+merges or splits. Neither the holdout partition nor the full adversarial
+corpus was run for this correction.
