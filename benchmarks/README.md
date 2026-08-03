@@ -67,6 +67,15 @@ both derived files after changing the source corpus:
 python -m app.evaluation.split_dataset
 ```
 
+Short articles below the ordinary fuzzy minimum use a separate evidence
+policy after URL and hash checks. It requires a meaningful title, at least
+two content anchors, the same language, and a 24-hour candidate window. A
+match needs either very high title similarity with two shared anchors, or a
+shared structured event marker, a shared anchor, and a conservative title
+score floor. Quarters, years, and percentages are normalized; conflicting
+marker categories cannot support a match. This policy does not alter long
+text fuzzy scoring and does not perform general numeric conflict detection.
+
 Normal evaluation reports include per-article JSONL decision traces. A sweep
 prints a compact comparison table and does not impose a quality gate.
 

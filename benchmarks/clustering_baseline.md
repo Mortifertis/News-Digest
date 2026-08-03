@@ -61,7 +61,7 @@ policy's scope.
 ## Reusable URL route-family correction
 
 This correction was run on 2026-07-31 from base commit
-`c612715d55f776175fe45644239374571397935e`. The dev-only sweep tested guard
+`55827acd5890efb4d97fe3fa4187bc71039c04c2`. The dev-only sweep tested guard
 thresholds 35, 40, 45, 50, 55, 60, 65, and 70. Both 35 and 40 produced the
 perfect scenario result, so the higher threshold, 40, was selected. The
 holdout partition was not run.
@@ -78,3 +78,21 @@ example `/live/harborview`, while continuing to reject substring matches. A
 match also requires two shared Unicode event anchors from title and summary;
 conservative prefix keys cover limited inflection without token-level fuzzy
 matching.
+
+## Short-text evidence experiment
+
+The experiment used the post-PR-20 base
+`55827acd5890efb4d97fe3fa4187bc71039c04c2` and only the adversarial dev
+partition. Marker-supported score floors 20, 25, 30, 35, 40, 45, and 50 were
+tested. A floor of 20 and a conservative high-title threshold of 95 were
+selected: this was the highest-recall combination with no short-text false
+merges. The candidate window is 24 hours. Neither the holdout partition nor
+the full adversarial corpus was run.
+
+| Result | Precision | Recall | F1 | False merges | False splits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dev before | 0.429 | 0.167 | 0.240 | 4 | 26 |
+| Dev after | 0.529 | 0.250 | 0.340 | 4 | 23 |
+| `short_text` before | 1.000 | 0.000 | 0.000 | 0 | 3 |
+| `short_text` after | 1.000 | 1.000 | 1.000 | 0 | 0 |
+| `reused_live_url` after | 1.000 | 1.000 | 1.000 | 0 | 0 |

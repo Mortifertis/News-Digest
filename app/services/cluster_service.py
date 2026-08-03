@@ -12,14 +12,17 @@ from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.deduplicator import (
     ExactSearchResult,
     ReusableUrlGuardDecision,
+    ShortTextCandidate,
     article_text,
     decide_fuzzy_match,
     find_best_fuzzy_candidate,
     find_exact_match_diagnostics,
     find_fuzzy_candidate_diagnostics,
+    find_short_text_candidate_diagnostics,
     fuzzy_threshold,
     score_article_pair,
 )
+from app.services.settings_service import get_int_setting
 
 
 class DecisionReason(StrEnum):
@@ -33,6 +36,10 @@ class DecisionReason(StrEnum):
     BELOW_THRESHOLD = "below_threshold"
     REUSABLE_URL_CONTENT_ACCEPTED = "reusable_url_content_accepted"
     REUSABLE_URL_CONTENT_REJECTED = "reusable_url_content_rejected"
+    SHORT_TITLE_ACCEPTED = "short_title_accepted"
+    SHORT_TITLE_TOO_SHORT = "short_title_too_short"
+    SHORT_TEXT_INSUFFICIENT_EVIDENCE = "short_text_insufficient_evidence"
+    SHORT_TEXT_NO_CANDIDATE_IN_WINDOW = "short_text_no_candidate_in_window"
 
 
 @dataclass(frozen=True)
@@ -44,6 +51,17 @@ class ReusableUrlGuardTrace:
     final_score: float
     shared_anchors: tuple[str, ...]
     shared_anchor_count: int
+    threshold: int
+    outcome: Literal["accepted", "rejected"]
+
+
+@dataclass(frozen=True)
+class ShortTextTrace:
+    candidate_cluster_id: int | None
+    candidate_article_id: str | None
+    title_score: float | None
+    shared_anchors: tuple[str, ...]
+    shared_markers: tuple[str, ...]
     threshold: int
     outcome: Literal["accepted", "rejected"]
 
@@ -63,6 +81,7 @@ class DecisionTrace:
     time_delta_hours: float | None
     text_length: int
     reusable_url_guard: ReusableUrlGuardTrace | None = None
+    short_text_evidence: ShortTextTrace | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Return a deterministic, JSON-compatible representation."""
@@ -88,6 +107,28 @@ def _guard_trace(
         shared_anchor_count=guard.shared_anchor_count,
         threshold=guard.threshold,
         outcome=guard.outcome.value,
+    )
+
+
+def _short_trace(
+    candidate: ShortTextCandidate | None,
+    threshold: int,
+    outcome: Literal["accepted", "rejected"],
+) -> ShortTextTrace:
+    return ShortTextTrace(
+        candidate_cluster_id=(candidate.cluster.id if candidate else None),
+        candidate_article_id=(
+            _article_identifier(candidate.article) if candidate else None
+        ),
+        title_score=(candidate.evidence.title_score if candidate else None),
+        shared_anchors=(
+            candidate.evidence.shared_anchors if candidate else ()
+        ),
+        shared_markers=(
+            candidate.evidence.shared_markers if candidate else ()
+        ),
+        threshold=threshold,
+        outcome=outcome,
     )
 
 
@@ -118,6 +159,7 @@ def cluster_articles(
             "time_delta_hours": None,
             "text_length": len(article_text(article)),
             "reusable_url_guard": None,
+            "short_text_evidence": None,
         }
         exact_search: ExactSearchResult = find_exact_match_diagnostics(
             session, article
@@ -153,13 +195,60 @@ def cluster_articles(
                 time_delta_hours=exact.time_delta_hours,
             )
         else:
+            is_short = trace_values["text_length"] < get_int_setting(
+                session, "min_text_length_for_fuzzy", 100
+            )
+            short_reason = None
+            short_candidate = None
+            if is_short:
+                short_search = find_short_text_candidate_diagnostics(
+                    session, article
+                )
+                short_candidate = short_search.candidate
+                short_reason = short_search.absence_reason
+                short_threshold = get_int_setting(
+                    session, "short_text_title_similarity_threshold", 95
+                )
+                trace_values["short_text_evidence"] = _short_trace(
+                    short_candidate,
+                    short_threshold,
+                    "accepted" if short_candidate else "rejected",
+                )
+            if short_candidate is not None:
+                cluster = short_candidate.cluster
+                score = short_candidate.evidence.title_score
+                match_type = "short_title"
+                trace_values.update(
+                    decision="matched",
+                    decision_reason=DecisionReason.SHORT_TITLE_ACCEPTED,
+                    match_type=match_type,
+                    candidate_cluster_id=cluster.id,
+                    candidate_article_id=_article_identifier(
+                        short_candidate.article
+                    ),
+                    title_score=score,
+                    full_text_score=None,
+                    final_score=score,
+                    time_delta_hours=short_candidate.time_delta_hours,
+                )
+            else:
+                cluster = None
             if decision_traces is None:
-                candidate = find_best_fuzzy_candidate(session, article)
+                candidate = (
+                    None if is_short
+                    else find_best_fuzzy_candidate(session, article)
+                )
                 absence_reason = None
             else:
-                search = find_fuzzy_candidate_diagnostics(session, article)
-                candidate = search.candidate
-                absence_reason = search.absence_reason
+                if is_short:
+                    candidate = None
+                    absence_reason = None
+                else:
+                    search = find_fuzzy_candidate_diagnostics(
+                        session, article
+                    )
+                    candidate = search.candidate
+                    absence_reason = search.absence_reason
             if candidate is not None:
                 delta = article.published_at or article.created_at
                 candidate_time = (
@@ -180,7 +269,9 @@ def cluster_articles(
                     time_delta_hours=time_delta,
                 )
             fuzzy_decision = decide_fuzzy_match(candidate, threshold)
-            if fuzzy_decision is not None:
+            if short_candidate is not None:
+                pass
+            elif fuzzy_decision is not None:
                 cluster, score = fuzzy_decision
                 match_type = "fuzzy_title"
                 trace_values.update(
@@ -209,7 +300,9 @@ def cluster_articles(
                     DecisionReason.BELOW_THRESHOLD
                     if candidate is not None
                     else (
-                        DecisionReason.REUSABLE_URL_CONTENT_REJECTED
+                        DecisionReason(short_reason)
+                        if short_reason is not None
+                        else DecisionReason.REUSABLE_URL_CONTENT_REJECTED
                         if exact_search.reusable_url_guard is not None
                         else DecisionReason(
                             absence_reason
