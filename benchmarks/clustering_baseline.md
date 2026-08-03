@@ -120,3 +120,21 @@ categories, and the best rejected candidate with rejection reasons.
 The smoke result remains precision, recall, and F1 1.000, with no false
 merges or splits. Neither the holdout partition nor the full adversarial
 corpus was run for this correction.
+
+## Structured marker conflict experiment
+
+The experiment is based on main commit
+`ab71804bffac399adf51e7794ea463042a3da14b` (after PR #22). It treats quarter,
+year, percentage, and explicit calendar date as hard-conflict categories.
+Generic numbers are diagnostic only and cannot veto or support a match.
+
+The recorded pre-change dev result was precision 0.529, recall 0.250, F1 0.340,
+4 false merges, and 23 false splits. The structured-marker run produced
+precision 0.643, recall 0.250, F1 0.360, 5 reported false-merge cluster
+compositions, and 23 false splits. The recurring-report slice improved from 2
+to 0 false merges (with 3 false splits). Short-text and reused-live-URL slices
+remained at precision, recall, and F1 1.000 with no false merges or splits; the
+smoke suite also remained 1.000 throughout.
+
+Only smoke and adversarial dev were evaluated. Holdout and the complete
+adversarial corpus were deliberately not run.

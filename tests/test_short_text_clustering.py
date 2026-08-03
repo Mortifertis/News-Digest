@@ -160,3 +160,33 @@ def test_generic_and_informative_short_exact_hash_contract(
         "exact_hash": 1,
         "new_cluster": 1,
     }
+
+
+def test_identical_meaningful_titles_use_high_title(tmp_path: Path) -> None:
+    title = "Central bank announces major policy decision"
+    result = _evaluate(tmp_path, [
+        _record("one", title, "First distinct summary", "en",
+                "2026-07-20T09:00:00Z"),
+        _record("two", title, "Second unrelated summary", "en",
+                "2026-07-20T10:00:00Z"),
+    ])
+
+    trace = result["decision_traces"][1]
+    assert trace["match_type"] == "short_title"
+    assert trace["short_text_evidence"]["acceptance_mode"] == "high_title"
+
+
+def test_rejected_short_candidate_has_no_effective_threshold(
+    tmp_path: Path,
+) -> None:
+    result = _evaluate(tmp_path, [
+        _record("one", "2026 unemployment report", "market employment",
+                "en", "2026-07-20T09:00:00Z", "one"),
+        _record("two", "2026 oil production report", "market employment",
+                "en", "2026-07-20T10:00:00Z", "two"),
+    ])
+
+    evidence = result["decision_traces"][1]["short_text_evidence"]
+    assert evidence["outcome"] == "rejected"
+    assert evidence["effective_threshold"] is None
+    assert evidence["shared_markers"] == ("year:2026",)

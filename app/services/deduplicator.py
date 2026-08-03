@@ -12,9 +12,9 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Article, ClusterArticle, StoryCluster
 from app.services.content_evidence import (
-    compare_event_markers,
+    ArticleMarkerEvidence,
+    compare_article_event_markers,
     evaluate_short_content_quality,
-    extract_event_markers,
     normalize_evidence_text,
     shared_content_anchors,
 )
@@ -69,6 +69,7 @@ class ReusableUrlGuardDecision:
     shared_anchor_count: int
     threshold: int
     outcome: ReusableUrlGuardOutcome
+    marker_evidence: ArticleMarkerEvidence
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,8 @@ class FuzzyCandidate:
     cluster: StoryCluster
     article: Article
     score: ArticlePairScore
+    marker_evidence: ArticleMarkerEvidence
+    time_delta_hours: float
 
     @property
     def title_score(self) -> float:
@@ -100,11 +103,27 @@ class FuzzySearchReason(StrEnum):
     SHORT_INPUT_TEXT = "short_input_text"
     NO_CANDIDATE_IN_WINDOW = "no_candidate_in_window"
     ALL_CANDIDATES_TOO_SHORT = "all_candidates_too_short"
+    ALL_CANDIDATES_MARKER_CONFLICT = "all_candidates_marker_conflict"
+
+
+class FuzzyRejectionReason(StrEnum):
+    MARKER_CONFLICT = "marker_conflict"
+
+
+@dataclass(frozen=True)
+class FuzzyCandidateEvaluation:
+    cluster: StoryCluster
+    article: Article
+    score: ArticlePairScore
+    marker_evidence: ArticleMarkerEvidence
+    time_delta_hours: float
+    rejection_reasons: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class FuzzySearchResult:
     candidate: FuzzyCandidate | None
+    best_rejected: FuzzyCandidateEvaluation | None
     absence_reason: FuzzySearchReason | None
 
 
@@ -115,7 +134,7 @@ class ShortTextEvidence:
     shared_markers: tuple[str, ...]
     conflicting_marker_categories: tuple[str, ...]
     acceptance_mode: ShortTextAcceptanceMode | None
-    effective_threshold: float
+    effective_threshold: float | None
 
 
 @dataclass(frozen=True)
@@ -151,7 +170,7 @@ class ShortTextCandidateEvaluation:
     high_title_passed: bool
     marker_supported_passed: bool
     acceptance_mode: ShortTextAcceptanceMode | None
-    effective_threshold: float
+    effective_threshold: float | None
     rejection_reasons: tuple[str, ...]
 
 
@@ -273,6 +292,7 @@ def find_exact_match_diagnostics(
             time_delta_hours=exact_candidate.time_delta_hours,
         )
         evidence = reusable_url_content_evidence(article, candidate)
+        marker_evidence = compare_article_event_markers(article, candidate)
         score = evidence.pair_score
         threshold = get_int_setting(
             session, "reusable_url_similarity_threshold", 40
@@ -281,6 +301,7 @@ def find_exact_match_diagnostics(
             ReusableUrlGuardOutcome.ACCEPTED
             if evidence.shared_anchor_count >= 2
             and score.final_score >= threshold
+            and not marker_evidence.comparison.conflicting_categories
             else ReusableUrlGuardOutcome.REJECTED
         )
         guard = ReusableUrlGuardDecision(
@@ -290,6 +311,7 @@ def find_exact_match_diagnostics(
             evidence.shared_anchor_count,
             threshold,
             outcome,
+            marker_evidence,
         )
         if outcome is ReusableUrlGuardOutcome.ACCEPTED:
             return ExactSearchResult(reusable_candidate, guard)
@@ -361,9 +383,6 @@ def find_short_text_candidate_diagnostics(
     threshold = get_int_setting(
         session, "short_text_title_similarity_threshold", 95
     )
-    markers = extract_event_markers(
-        article.title, article.summary, article.language
-    )
     accepted: list[ShortTextCandidate] = []
     rejected: list[ShortTextCandidateEvaluation] = []
     for cluster in clusters:
@@ -374,13 +393,15 @@ def find_short_text_candidate_diagnostics(
                 candidate.title, candidate.summary
             )
             anchors = shared_content_anchors(article, candidate)
-            candidate_markers = extract_event_markers(
-                candidate.title, candidate.summary, candidate.language
+            marker_evidence = compare_article_event_markers(
+                article, candidate
             )
-            marker_comparison = compare_event_markers(
-                markers, candidate_markers
+            marker_comparison = marker_evidence.comparison
+            shared_markers = marker_comparison.shared_identity_markers
+            supporting_markers = tuple(
+                value for value in shared_markers
+                if not value.startswith("year:")
             )
-            shared_markers = marker_comparison.shared
             conflicts = tuple(
                 category.value
                 for category in marker_comparison.conflicting_categories
@@ -393,12 +414,11 @@ def find_short_text_candidate_diagnostics(
             high_title = (
                 score >= threshold and len(anchors) >= 2
                 and not conflicts and candidate_quality.informative
-                and title != candidate_title
             )
             marker_supported = (
                 score >= SHORT_TEXT_MARKER_SCORE_FLOOR
                 and len(anchors) >= 1
-                and len(shared_markers) >= 1
+                and len(supporting_markers) >= 1
                 and not conflicts
                 and candidate_quality.normalized_title_length >= 20
             )
@@ -409,9 +429,14 @@ def find_short_text_candidate_diagnostics(
                 if marker_supported
                 else None
             )
-            effective_threshold = float(
-                threshold if mode is ShortTextAcceptanceMode.HIGH_TITLE
-                else SHORT_TEXT_MARKER_SCORE_FLOOR
+            effective_threshold = (
+                float(
+                    threshold
+                    if mode is ShortTextAcceptanceMode.HIGH_TITLE
+                    else SHORT_TEXT_MARKER_SCORE_FLOOR
+                )
+                if mode is not None
+                else None
             )
             reasons: list[str] = []
             if candidate_quality.normalized_title_length < 20:
@@ -545,14 +570,18 @@ def find_fuzzy_candidate_diagnostics(
     new_text = article_text(article)
     min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
     if len(new_text) < min_length:
-        return FuzzySearchResult(None, FuzzySearchReason.SHORT_INPUT_TEXT)
+        return FuzzySearchResult(
+            None, None, FuzzySearchReason.SHORT_INPUT_TEXT
+        )
 
     clusters = _candidate_clusters(session, article, since, until)
     if not clusters:
         return FuzzySearchResult(
-            None, FuzzySearchReason.NO_CANDIDATE_IN_WINDOW
+            None, None, FuzzySearchReason.NO_CANDIDATE_IN_WINDOW
         )
     saw_article = False
+    compatible: list[FuzzyCandidate] = []
+    rejected: list[FuzzyCandidateEvaluation] = []
     for cluster in clusters:
         candidates = _cluster_articles(
             session, cluster, article, since, until
@@ -562,24 +591,59 @@ def find_fuzzy_candidate_diagnostics(
             candidate_text = article_text(candidate)
             if len(candidate_text) < min_length:
                 continue
+            score = score_article_pair(article, candidate)
+            marker_evidence = compare_article_event_markers(
+                article, candidate
+            )
+            time_delta = _time_delta_hours(article, candidate)
+            if marker_evidence.comparison.conflicting_categories:
+                rejected.append(
+                    FuzzyCandidateEvaluation(
+                        cluster,
+                        candidate,
+                        score,
+                        marker_evidence,
+                        time_delta,
+                        (FuzzyRejectionReason.MARKER_CONFLICT,),
+                    )
+                )
+                continue
             current = FuzzyCandidate(
                 cluster=cluster,
                 article=candidate,
-                score=score_article_pair(article, candidate),
+                score=score,
+                marker_evidence=marker_evidence,
+                time_delta_hours=time_delta,
             )
-            if (
-                best_candidate is None
-                or current.final_score > best_candidate.final_score
-            ):
-                best_candidate = current
+            compatible.append(current)
+    compatible.sort(key=lambda item: (
+        -item.final_score, -item.title_score, -item.full_text_score,
+        item.time_delta_hours,
+        -article_event_time(item.article).timestamp(), item.article.id,
+    ))
+    best_candidate = compatible[0] if compatible else None
+    rejected.sort(key=lambda item: (
+        len(item.marker_evidence.comparison.conflicting_categories),
+        -len(item.marker_evidence.comparison.shared_identity_markers),
+        -item.score.final_score, -item.score.title_score,
+        item.time_delta_hours,
+        -article_event_time(item.article).timestamp(), item.article.id,
+    ))
     if best_candidate is None:
         reason = (
             FuzzySearchReason.ALL_CANDIDATES_TOO_SHORT
             if saw_article
             else FuzzySearchReason.NO_CANDIDATE_IN_WINDOW
         )
-        return FuzzySearchResult(None, reason)
-    return FuzzySearchResult(best_candidate, None)
+        if rejected:
+            return FuzzySearchResult(
+                None, rejected[0],
+                FuzzySearchReason.ALL_CANDIDATES_MARKER_CONFLICT,
+            )
+        return FuzzySearchResult(None, None, reason)
+    return FuzzySearchResult(
+        best_candidate, rejected[0] if rejected else None, None
+    )
 
 
 def fuzzy_threshold(session: Session, article: Article) -> int:
