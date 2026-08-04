@@ -11,6 +11,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Article, ClusterArticle, StoryCluster
+from app.services.action_evidence import (
+    ActionComparison,
+    compare_article_actions,
+)
 from app.services.content_evidence import (
     ArticleMarkerEvidence,
     compare_article_event_markers,
@@ -34,6 +38,7 @@ class ShortTextRejectionReason(StrEnum):
     INSUFFICIENT_SHARED_ANCHORS = "insufficient_shared_anchors"
     NO_SHARED_MARKER = "no_shared_marker"
     MARKER_CONFLICT = "marker_conflict"
+    ACTION_CONFLICT = "action_conflict"
     HIGH_TITLE_BELOW_THRESHOLD = "high_title_below_threshold"
     MARKER_SCORE_BELOW_FLOOR = "marker_score_below_floor"
 
@@ -61,6 +66,13 @@ class ReusableUrlGuardOutcome(StrEnum):
     REJECTED = "rejected"
 
 
+class ReusableUrlRejectionReason(StrEnum):
+    INSUFFICIENT_ANCHORS = "insufficient_anchors"
+    BELOW_THRESHOLD = "below_threshold"
+    MARKER_CONFLICT = "marker_conflict"
+    ACTION_CONFLICT = "action_conflict"
+
+
 @dataclass(frozen=True)
 class ReusableUrlGuardDecision:
     candidate: ExactCandidate
@@ -70,6 +82,8 @@ class ReusableUrlGuardDecision:
     threshold: int
     outcome: ReusableUrlGuardOutcome
     marker_evidence: ArticleMarkerEvidence
+    action_comparison: ActionComparison
+    rejection_reasons: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -84,6 +98,7 @@ class FuzzyCandidate:
     article: Article
     score: ArticlePairScore
     marker_evidence: ArticleMarkerEvidence
+    action_comparison: ActionComparison
     time_delta_hours: float
 
     @property
@@ -104,10 +119,13 @@ class FuzzySearchReason(StrEnum):
     NO_CANDIDATE_IN_WINDOW = "no_candidate_in_window"
     ALL_CANDIDATES_TOO_SHORT = "all_candidates_too_short"
     ALL_CANDIDATES_MARKER_CONFLICT = "all_candidates_marker_conflict"
+    ALL_CANDIDATES_ACTION_CONFLICT = "all_candidates_action_conflict"
+    ALL_CANDIDATES_EVIDENCE_CONFLICT = "all_candidates_evidence_conflict"
 
 
 class FuzzyRejectionReason(StrEnum):
     MARKER_CONFLICT = "marker_conflict"
+    ACTION_CONFLICT = "action_conflict"
 
 
 @dataclass(frozen=True)
@@ -116,6 +134,7 @@ class FuzzyCandidateEvaluation:
     article: Article
     score: ArticlePairScore
     marker_evidence: ArticleMarkerEvidence
+    action_comparison: ActionComparison
     time_delta_hours: float
     rejection_reasons: tuple[str, ...]
 
@@ -133,6 +152,7 @@ class ShortTextEvidence:
     shared_anchors: tuple[str, ...]
     shared_markers: tuple[str, ...]
     conflicting_marker_categories: tuple[str, ...]
+    action_comparison: ActionComparison
     acceptance_mode: ShortTextAcceptanceMode | None
     effective_threshold: float | None
 
@@ -166,6 +186,7 @@ class ShortTextCandidateEvaluation:
     shared_anchors: tuple[str, ...]
     shared_markers: tuple[str, ...]
     conflicting_marker_categories: tuple[str, ...]
+    action_comparison: ActionComparison
     time_delta_hours: float
     high_title_passed: bool
     marker_supported_passed: bool
@@ -293,6 +314,7 @@ def find_exact_match_diagnostics(
         )
         evidence = reusable_url_content_evidence(article, candidate)
         marker_evidence = compare_article_event_markers(article, candidate)
+        action_comparison = compare_article_actions(article, candidate)
         score = evidence.pair_score
         threshold = get_int_setting(
             session, "reusable_url_similarity_threshold", 40
@@ -302,8 +324,20 @@ def find_exact_match_diagnostics(
             if evidence.shared_anchor_count >= 2
             and score.final_score >= threshold
             and not marker_evidence.comparison.conflicting_categories
+            and not action_comparison.conflicts
             else ReusableUrlGuardOutcome.REJECTED
         )
+        rejection_reasons: list[str] = []
+        if evidence.shared_anchor_count < 2:
+            rejection_reasons.append(
+                ReusableUrlRejectionReason.INSUFFICIENT_ANCHORS
+            )
+        if score.final_score < threshold:
+            rejection_reasons.append(ReusableUrlRejectionReason.BELOW_THRESHOLD)
+        if marker_evidence.comparison.conflicting_categories:
+            rejection_reasons.append(ReusableUrlRejectionReason.MARKER_CONFLICT)
+        if action_comparison.conflicts:
+            rejection_reasons.append(ReusableUrlRejectionReason.ACTION_CONFLICT)
         guard = ReusableUrlGuardDecision(
             reusable_candidate,
             score,
@@ -312,6 +346,8 @@ def find_exact_match_diagnostics(
             threshold,
             outcome,
             marker_evidence,
+            action_comparison,
+            tuple(rejection_reasons),
         )
         if outcome is ReusableUrlGuardOutcome.ACCEPTED:
             return ExactSearchResult(reusable_candidate, guard)
@@ -397,6 +433,7 @@ def find_short_text_candidate_diagnostics(
                 article, candidate
             )
             marker_comparison = marker_evidence.comparison
+            action_comparison = compare_article_actions(article, candidate)
             shared_markers = marker_comparison.shared_identity_markers
             supporting_markers = tuple(
                 value for value in shared_markers
@@ -414,6 +451,7 @@ def find_short_text_candidate_diagnostics(
             high_title = (
                 score >= threshold and len(anchors) >= 2
                 and not conflicts and candidate_quality.informative
+                and not action_comparison.conflicts
             )
             marker_supported = (
                 score >= SHORT_TEXT_MARKER_SCORE_FLOOR
@@ -421,6 +459,7 @@ def find_short_text_candidate_diagnostics(
                 and len(supporting_markers) >= 1
                 and not conflicts
                 and candidate_quality.normalized_title_length >= 20
+                and not action_comparison.conflicts
             )
             mode = (
                 ShortTextAcceptanceMode.HIGH_TITLE
@@ -451,6 +490,8 @@ def find_short_text_candidate_diagnostics(
                 reasons.append(ShortTextRejectionReason.NO_SHARED_MARKER)
             if conflicts:
                 reasons.append(ShortTextRejectionReason.MARKER_CONFLICT)
+            if action_comparison.conflicts:
+                reasons.append(ShortTextRejectionReason.ACTION_CONFLICT)
             if score < threshold:
                 reasons.append(
                     ShortTextRejectionReason.HIGH_TITLE_BELOW_THRESHOLD
@@ -461,15 +502,16 @@ def find_short_text_candidate_diagnostics(
                 )
             evaluation = ShortTextCandidateEvaluation(
                 cluster, candidate, score, anchors, shared_markers,
-                conflicts, time_delta, high_title, marker_supported,
+                conflicts, action_comparison, time_delta, high_title,
+                marker_supported,
                 mode, effective_threshold, tuple(reasons),
             )
             if high_title or marker_supported:
                 accepted.append(ShortTextCandidate(
                     cluster, candidate,
                     ShortTextEvidence(
-                        score, anchors, shared_markers, conflicts, mode,
-                        effective_threshold,
+                        score, anchors, shared_markers, conflicts,
+                        action_comparison, mode, effective_threshold,
                     ),
                     time_delta,
                 ))
@@ -496,6 +538,7 @@ def _short_evaluation_rank(
     item: ShortTextCandidateEvaluation,
 ) -> tuple[float | int | str, ...]:
     return (
+        len(item.action_comparison.conflicts),
         len(item.conflicting_marker_categories),
         -len(item.shared_markers),
         -len(item.shared_anchors),
@@ -595,16 +638,28 @@ def find_fuzzy_candidate_diagnostics(
             marker_evidence = compare_article_event_markers(
                 article, candidate
             )
+            action_comparison = compare_article_actions(article, candidate)
             time_delta = _time_delta_hours(article, candidate)
-            if marker_evidence.comparison.conflicting_categories:
+            marker_conflict = bool(
+                marker_evidence.comparison.conflicting_categories
+            )
+            action_conflict = bool(action_comparison.conflicts)
+            if marker_conflict or action_conflict:
+                reasons = (
+                    *((FuzzyRejectionReason.MARKER_CONFLICT,)
+                      if marker_conflict else ()),
+                    *((FuzzyRejectionReason.ACTION_CONFLICT,)
+                      if action_conflict else ()),
+                )
                 rejected.append(
                     FuzzyCandidateEvaluation(
                         cluster,
                         candidate,
                         score,
                         marker_evidence,
+                        action_comparison,
                         time_delta,
-                        (FuzzyRejectionReason.MARKER_CONFLICT,),
+                        reasons,
                     )
                 )
                 continue
@@ -613,6 +668,7 @@ def find_fuzzy_candidate_diagnostics(
                 article=candidate,
                 score=score,
                 marker_evidence=marker_evidence,
+                action_comparison=action_comparison,
                 time_delta_hours=time_delta,
             )
             compatible.append(current)
@@ -623,6 +679,7 @@ def find_fuzzy_candidate_diagnostics(
     ))
     best_candidate = compatible[0] if compatible else None
     rejected.sort(key=lambda item: (
+        len(item.action_comparison.conflicts),
         len(item.marker_evidence.comparison.conflicting_categories),
         -len(item.marker_evidence.comparison.shared_identity_markers),
         -item.score.final_score, -item.score.title_score,
@@ -636,9 +693,23 @@ def find_fuzzy_candidate_diagnostics(
             else FuzzySearchReason.NO_CANDIDATE_IN_WINDOW
         )
         if rejected:
+            kinds = {reason for item in rejected
+                     for reason in item.rejection_reasons}
+            if kinds == {FuzzyRejectionReason.MARKER_CONFLICT}:
+                conflict_reason = (
+                    FuzzySearchReason.ALL_CANDIDATES_MARKER_CONFLICT
+                )
+            elif kinds == {FuzzyRejectionReason.ACTION_CONFLICT}:
+                conflict_reason = (
+                    FuzzySearchReason.ALL_CANDIDATES_ACTION_CONFLICT
+                )
+            else:
+                conflict_reason = (
+                    FuzzySearchReason.ALL_CANDIDATES_EVIDENCE_CONFLICT
+                )
             return FuzzySearchResult(
                 None, rejected[0],
-                FuzzySearchReason.ALL_CANDIDATES_MARKER_CONFLICT,
+                conflict_reason,
             )
         return FuzzySearchResult(None, None, reason)
     return FuzzySearchResult(

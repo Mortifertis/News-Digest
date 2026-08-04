@@ -155,3 +155,18 @@ for the subsequent action-polarity change. This correction changes only the
 evaluator, its CLI, tests, CI invocation, and documentation; production
 clustering, thresholds, labels, and benchmark records are unchanged. The
 holdout partition and complete adversarial corpus were not run.
+
+## Action-polarity evidence experiment
+
+The experiment is based on commit
+`95099203d8b0eb6591869c07a9747f750c0d3596`. It adds conservative
+`personnel_role`, `decision_outcome`, and `policy_rate` families. Resolution is
+title-first, with summary fallback only when the title has no state. Multiple
+states in the selected source make the family ambiguous and therefore prevent
+a hard veto.
+
+On the isolated 24-case authoritative development split, precision changed
+from 0.900 to 1.000, recall remained 0.250, F1 changed from 0.391 to 0.400,
+false merges fell from 1 to 0, and false splits remained 23. In particular,
+the Elena Ward appointed/fired merge was eliminated. The holdout split was
+not evaluated during this experiment.
