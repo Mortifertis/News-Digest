@@ -33,11 +33,23 @@ Every adversarial record has two distinct grouping labels:
 
 For example, reports about a minister's appointment and dismissal have
 different `expected_story_id` values but the same `case_id`, because the
-stories compete during clustering. The split is therefore made by `case_id`,
+stories compete during clustering. Evaluation isolates these independent
+cases in separate in-memory databases, so articles from unrelated experiments
+cannot become candidates for each other. Expected stories within one case
+still compete and can therefore expose a false merge. The split is made by
+`case_id`,
 not by story or article. No case, and consequently no expected story inside a
 case, can cross the boundary. Each language/scenario combination has separate
 case families on both sides, so dev and holdout exercise the same error
 classes with different entities.
+
+The evaluation scope is explicit. `global` retains the historical behavior
+and lets every record share one clustering search space. `isolated` requires a
+valid `case_id` on every record and runs each case independently. The default,
+`auto`, selects `isolated` when all records have case IDs and `global` when
+none do; partially labelled datasets are invalid. Thus dev/holdout allocation
+and evaluation isolation use the same experimental unit without isolating
+individual expected stories.
 
 Adversarial records use `scenario` to enable per-challenge metrics. Labels
 include `same_event_paraphrase`, `same_entity_different_event`,
@@ -48,9 +60,11 @@ Run either corpus without touching the configured application database:
 
 ```bash
 python -m app.cli evaluate-clustering \
-    --dataset benchmarks/clustering_smoke.jsonl
+    --dataset benchmarks/clustering_smoke.jsonl \
+    --case-scope auto
 python -m app.cli evaluate-clustering \
     --dataset benchmarks/clustering_adversarial_dev.jsonl \
+    --case-scope auto \
     --threshold-sweep 60,65,70,75,80,82,85,88,90,92
 ```
 

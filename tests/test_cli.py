@@ -75,7 +75,9 @@ def test_evaluate_clustering_command(monkeypatch, capsys, tmp_path) -> None:
         "error_clusters": [],
         "split_stories": [],
     }
-    monkeypatch.setattr(cli, "run_evaluation", lambda path: result)
+    monkeypatch.setattr(
+        cli, "run_evaluation", lambda path, case_scope: result
+    )
     monkeypatch.setattr(
         sys,
         "argv",
@@ -139,7 +141,9 @@ def test_evaluation_outputs_are_machine_readable(
         "thresholds": {"default": 82, "en": 82, "fr": 82, "ru": 82},
         "decision_traces": [trace],
     }
-    monkeypatch.setattr(cli, "run_evaluation", lambda path: dict(result))
+    monkeypatch.setattr(
+        cli, "run_evaluation", lambda path, case_scope: dict(result)
+    )
     trace_path = tmp_path / "nested" / "traces.jsonl"
     report_path = tmp_path / "other" / "report.json"
     argv = [
@@ -194,6 +198,22 @@ def test_sweep_trace_output_is_rejected(monkeypatch, tmp_path) -> None:
         cli.main()
 
 
+def test_invalid_case_scope_is_rejected(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "morti-news-digest",
+            "evaluate-clustering",
+            "--case-scope",
+            "invalid",
+        ],
+    )
+
+    with pytest.raises(SystemExit):
+        cli.main()
+
+
 def test_sweep_json_output_preserves_order(
     monkeypatch, capsys, tmp_path
 ) -> None:
@@ -211,7 +231,9 @@ def test_sweep_json_output_preserves_order(
         for value in (82, 60)
     ]
     monkeypatch.setattr(
-        cli, "run_threshold_sweep", lambda path, values: results
+        cli,
+        "run_threshold_sweep",
+        lambda path, values, case_scope: results,
     )
     output_path = tmp_path / "nested" / "sweep.json"
     monkeypatch.setattr(

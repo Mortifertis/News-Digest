@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.db.models import FeedSubscription, FetchRun
 from app.db.session import SessionLocal
 from app.evaluation.runner import (
+    EvaluationCaseScope,
     format_report,
     format_threshold_sweep,
     run_evaluation,
@@ -213,6 +214,12 @@ def main() -> None:
         type=parse_threshold_sweep,
         help="Comma-separated fuzzy thresholds to evaluate independently.",
     )
+    parser.add_argument(
+        "--case-scope",
+        choices=[scope.value for scope in EvaluationCaseScope],
+        default=EvaluationCaseScope.AUTO.value,
+        help="Evaluate all records globally or isolate each case_id.",
+    )
     parser.add_argument("--trace-output", type=Path)
     parser.add_argument("--json-output", type=Path)
     parser.add_argument(
@@ -251,7 +258,11 @@ def main() -> None:
                 parser.error(
                     "--trace-output cannot be used with --threshold-sweep"
                 )
-            sweep = run_threshold_sweep(args.dataset, args.threshold_sweep)
+            sweep = run_threshold_sweep(
+                args.dataset,
+                args.threshold_sweep,
+                case_scope=args.case_scope,
+            )
             print(format_threshold_sweep(sweep))
             if args.json_output is not None:
                 compact = []
@@ -277,7 +288,9 @@ def main() -> None:
                 )
                 print(f"JSON report written to {args.json_output}")
         else:
-            result = run_evaluation(args.dataset)
+            result = run_evaluation(
+                args.dataset, case_scope=args.case_scope
+            )
             print(format_report(result))
             traces = result.pop("decision_traces", [])
             if args.trace_output is not None:

@@ -138,3 +138,20 @@ smoke suite also remained 1.000 throughout.
 
 Only smoke and adversarial dev were evaluated. Holdout and the complete
 adversarial corpus were deliberately not run.
+
+## Case-aware evaluation correction
+
+This correction is based on commit
+`0f65eff573b7c8496bf3dc802e2f605d8cbd66a1`, after PR #23. The legacy global
+dev result was precision 0.643, recall 0.250, F1 0.360, 5 false merges, and 23
+false splits. Isolating each `case_id` produced the authoritative result:
+precision 0.900, recall 0.250, F1 0.391, 1 false merge, and 23 false splits.
+
+Isolation removed four cross-case compositions: the independent 71-hour
+boundary pairs and chain fixtures no longer share a candidate search space.
+The only remaining false merge is the production-policy conflict between
+`en-minister-appointed` and `en-minister-fired`, which intentionally remains
+for the subsequent action-polarity change. This correction changes only the
+evaluator, its CLI, tests, CI invocation, and documentation; production
+clustering, thresholds, labels, and benchmark records are unchanged. The
+holdout partition and complete adversarial corpus were not run.
