@@ -38,9 +38,11 @@ jobs:
       - name: Clustering smoke benchmark
         run: |
           python -m app.cli evaluate-clustering \
-            --dataset benchmarks/clustering_smoke.jsonl
+            --dataset benchmarks/clustering_smoke.jsonl \
+            --case-scope auto
 
       - name: Clustering adversarial benchmark
         run: |
           python -m app.cli evaluate-clustering \
-            --dataset benchmarks/clustering_adversarial_dev.jsonl
+            --dataset benchmarks/clustering_adversarial_dev.jsonl \
+            --case-scope auto

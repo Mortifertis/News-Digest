@@ -1,11 +1,128 @@
 import json
 
+import pytest
+
 from app.evaluation.runner import (
     format_report,
     format_threshold_sweep,
     run_evaluation,
     run_threshold_sweep,
 )
+
+
+def _write_records(tmp_path, records):
+    path = tmp_path / "cases.jsonl"
+    path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _case_record(article_id, story_id, case_id="case-a"):
+    record = {
+        "article_id": article_id,
+        "expected_story_id": story_id,
+        "language": "en",
+        "source_id": f"source-{article_id}",
+        "feed_id": "news",
+        "title": "Council approves the central station project",
+        "summary": "The council approved the central station project after "
+        "a detailed public meeting and an engineering review.",
+        "canonical_url": f"https://{article_id}.invalid/article",
+        "published_at": "2026-07-20T09:00:00Z",
+    }
+    if case_id is not None:
+        record["case_id"] = case_id
+    return record
+
+
+def test_case_scope_resolution_and_cross_case_isolation(tmp_path) -> None:
+    records = [
+        _case_record("one", "story-one", "case-a"),
+        _case_record("two", "story-two", "case-b"),
+    ]
+    path = _write_records(tmp_path, records)
+
+    automatic = run_evaluation(path)
+    global_result = run_evaluation(path, case_scope="global")
+    isolated = run_evaluation(path, case_scope="isolated")
+
+    assert automatic["case_scope_resolved"] == "isolated"
+    assert isolated["case_count"] == 2
+    assert isolated["false_merges"] == 0
+    assert global_result["case_scope_resolved"] == "global"
+    assert global_result["case_count"] == 2
+    assert global_result["false_merges"] == 1
+    assert isolated["decision_traces"] == run_evaluation(
+        path, case_scope="isolated"
+    )["decision_traces"]
+    assert [trace["evaluation_record_index"] for trace in isolated[
+        "decision_traces"
+    ]] == [0, 1]
+    assert [trace["evaluation_case_id"] for trace in isolated[
+        "decision_traces"
+    ]] == ["case-a", "case-b"]
+
+
+def test_case_scope_without_case_ids(tmp_path) -> None:
+    path = _write_records(
+        tmp_path, [_case_record("one", "story-one", None)]
+    )
+
+    assert run_evaluation(path)["case_scope_resolved"] == "global"
+    assert run_evaluation(
+        path, case_scope="global"
+    )["case_scope_resolved"] == "global"
+    with pytest.raises(ValueError, match="requires case_id"):
+        run_evaluation(path, case_scope="isolated")
+
+
+@pytest.mark.parametrize("case_id", [None, 7, "", "   "])
+def test_invalid_case_ids_are_rejected(tmp_path, case_id) -> None:
+    record = _case_record("one", "story-one")
+    record["case_id"] = case_id
+
+    with pytest.raises(ValueError, match="case_id"):
+        run_evaluation(_write_records(tmp_path, [record]))
+
+
+def test_partial_cases_and_cross_case_stories_are_rejected(tmp_path) -> None:
+    partial = [
+        _case_record("one", "story-one", "case-a"),
+        _case_record("two", "story-two", None),
+    ]
+    with pytest.raises(ValueError, match="every record or none"):
+        run_evaluation(_write_records(tmp_path, partial))
+
+    crossed = [
+        _case_record("one", "shared", "case-a"),
+        _case_record("two", "shared", "case-b"),
+    ]
+    with pytest.raises(ValueError, match="multiple case_id"):
+        run_evaluation(_write_records(tmp_path, crossed))
+
+
+def test_isolation_keeps_competing_stories_in_one_case(tmp_path) -> None:
+    path = _write_records(
+        tmp_path,
+        [
+            _case_record("one", "story-one"),
+            _case_record("two", "story-two"),
+        ],
+    )
+
+    result = run_evaluation(path, case_scope="isolated")
+
+    assert result["case_count"] == 1
+    assert result["false_merges"] == 1
+    assert result["error_clusters"][0]["expected_story_ids"] == [
+        "story-one",
+        "story-two",
+    ]
+    assert result["error_clusters"][0][
+        "predicted_cluster_id"
+    ].startswith("case-a:")
 
 
 def test_runner_exercises_production_clustering(tmp_path) -> None:

@@ -18,6 +18,17 @@ class ArticleAssignment:
     scenario: str = "unspecified"
 
 
+def format_cluster_key(cluster_id: Hashable) -> str:
+    """Return a stable, JSON-compatible cluster identifier."""
+    if (
+        isinstance(cluster_id, tuple)
+        and len(cluster_id) == 2
+        and isinstance(cluster_id[0], str)
+    ):
+        return f"{cluster_id[0]}:{cluster_id[1]}"
+    return str(cluster_id)
+
+
 def _pair_set(
     assignments: Iterable[ArticleAssignment], attribute: str
 ) -> set[tuple[str, str]]:
@@ -168,7 +179,7 @@ def evaluate_assignments(
         "score_distributions": score_distributions,
         "error_clusters": [
             {
-                "predicted_cluster_id": str(cluster_id),
+                "predicted_cluster_id": format_cluster_key(cluster_id),
                 "size": len(predicted_members[cluster_id]),
                 "article_ids": sorted(predicted_members[cluster_id]),
                 "expected_story_ids": sorted(
@@ -181,7 +192,7 @@ def evaluate_assignments(
             {
                 "expected_story_id": story_id,
                 "predicted_cluster_ids": sorted(
-                    map(str, expected_to_predicted[story_id])
+                    map(format_cluster_key, expected_to_predicted[story_id])
                 ),
             }
             for story_id in sorted(false_split_ids)
