@@ -118,3 +118,19 @@ rejected fuzzy candidate is removed before ranking, so a lower-scoring,
 marker-compatible candidate can still match. When every candidate conflicts,
 the best rejection is preserved only in the nested `fuzzy_marker_evidence`
 trace; the main candidate provenance remains empty.
+
+## Action-polarity evidence
+
+Resolved action states are negative evidence only: sharing a state never makes
+a candidate acceptable. Personnel, decision, and policy-rate actions require
+family-specific role, decision-object, or monetary-policy context, which keeps
+common uses of words such as “named” and non-monetary “rate” out of the veto.
+Open/close and start/end are deliberately excluded because they commonly
+represent stages of one event rather than mutually exclusive outcomes.
+
+A family with multiple states in the title (or, when the title has none, in
+the summary) is recorded as ambiguous and does not cause a hard conflict.
+Diagnostics expose resolved states, ambiguous families, shared states, and
+conflicts. A rejected reusable-URL or higher-scoring fuzzy candidate does not
+stop the search: exact-hash, short-text, and compatible fuzzy fallbacks retain
+their existing order and acceptance requirements.

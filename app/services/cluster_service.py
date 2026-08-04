@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Article, ClusterArticle, StoryCluster
+from app.services.action_evidence import ActionComparison
 from app.services.deduplicator import (
     SHORT_TEXT_MARKER_SCORE_FLOOR,
     ExactSearchResult,
@@ -45,6 +46,21 @@ class DecisionReason(StrEnum):
     SHORT_TEXT_NO_CANDIDATE_IN_WINDOW = "short_text_no_candidate_in_window"
     REUSABLE_URL_MARKER_CONFLICT = "reusable_url_marker_conflict"
     FUZZY_MARKER_CONFLICT = "fuzzy_marker_conflict"
+    REUSABLE_URL_ACTION_CONFLICT = "reusable_url_action_conflict"
+    REUSABLE_URL_EVIDENCE_CONFLICT = "reusable_url_evidence_conflict"
+    SHORT_TEXT_ACTION_CONFLICT = "short_text_action_conflict"
+    FUZZY_ACTION_CONFLICT = "fuzzy_action_conflict"
+    FUZZY_EVIDENCE_CONFLICT = "fuzzy_evidence_conflict"
+
+
+@dataclass(frozen=True)
+class ActionEvidenceTrace:
+    input_states: tuple[str, ...]
+    candidate_states: tuple[str, ...]
+    shared_states: tuple[str, ...]
+    conflicts: tuple[str, ...]
+    input_ambiguous_families: tuple[str, ...]
+    candidate_ambiguous_families: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -64,6 +80,7 @@ class ReusableUrlGuardTrace:
     conflicting_marker_categories: tuple[str, ...]
     shared_numbers: tuple[str, ...]
     differing_numbers: tuple[str, ...]
+    action_evidence: ActionEvidenceTrace
 
 
 @dataclass(frozen=True)
@@ -77,6 +94,7 @@ class FuzzyMarkerTrace:
     shared_numbers: tuple[str, ...]
     differing_numbers: tuple[str, ...]
     outcome: Literal["compatible", "conflict"]
+    action_evidence: ActionEvidenceTrace
 
 
 @dataclass(frozen=True)
@@ -93,6 +111,34 @@ class ShortTextTrace:
     acceptance_mode: Literal["high_title", "marker_supported"] | None
     rejection_reasons: tuple[str, ...]
     outcome: Literal["accepted", "rejected"]
+    action_evidence: ActionEvidenceTrace
+
+
+def _action_trace(comparison: ActionComparison) -> ActionEvidenceTrace:
+    def states(profile):
+        return tuple(
+            f"{item.family.value}:{item.state.value}"
+            for item in profile.resolved_states
+        )
+
+    return ActionEvidenceTrace(
+        input_states=states(comparison.input_profile),
+        candidate_states=states(comparison.candidate_profile),
+        shared_states=comparison.shared_states,
+        conflicts=tuple(
+            f"{item.family.value}:{item.input_state.value}->"
+            f"{item.candidate_state.value}"
+            for item in comparison.conflicts
+        ),
+        input_ambiguous_families=tuple(
+            item.value
+            for item in comparison.input_profile.ambiguous_families
+        ),
+        candidate_ambiguous_families=tuple(
+            item.value
+            for item in comparison.candidate_profile.ambiguous_families
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -147,6 +193,7 @@ def _guard_trace(
         ),
         shared_numbers=comparison.shared_numbers,
         differing_numbers=comparison.differing_numbers,
+        action_evidence=_action_trace(guard.action_comparison),
     )
 
 
@@ -171,6 +218,7 @@ def _fuzzy_marker_trace(
         shared_numbers=comparison.shared_numbers,
         differing_numbers=comparison.differing_numbers,
         outcome="compatible" if candidate else "conflict",
+        action_evidence=_action_trace(evaluated.action_comparison),
     )
 
 
@@ -211,6 +259,11 @@ def _short_trace(
             best_rejected.rejection_reasons if best_rejected else ()
         ),
         outcome=outcome,
+        action_evidence=(
+            _action_trace(evidence.action_comparison)
+            if evidence
+            else ActionEvidenceTrace((), (), (), (), (), ())
+        ),
     )
 
 
@@ -283,6 +336,7 @@ def cluster_articles(
             )
             short_reason = None
             short_candidate = None
+            short_search = None
             if is_short:
                 short_search = find_short_text_candidate_diagnostics(
                     session, article
@@ -380,10 +434,29 @@ def cluster_articles(
                     DecisionReason.BELOW_THRESHOLD
                     if candidate is not None
                     else (
-                        DecisionReason(short_reason)
+                        DecisionReason.SHORT_TEXT_ACTION_CONFLICT
+                        if short_search is not None
+                        and short_search.best_rejected is not None
+                        and "action_conflict" in short_search.best_rejected
+                        .rejection_reasons
+                        else DecisionReason(short_reason)
                         if short_reason is not None
+                        else DecisionReason.FUZZY_ACTION_CONFLICT
+                        if absence_reason == "all_candidates_action_conflict"
+                        else DecisionReason.FUZZY_EVIDENCE_CONFLICT
+                        if absence_reason == "all_candidates_evidence_conflict"
                         else DecisionReason.FUZZY_MARKER_CONFLICT
                         if absence_reason == "all_candidates_marker_conflict"
+                        else DecisionReason.REUSABLE_URL_EVIDENCE_CONFLICT
+                        if exact_search.reusable_url_guard is not None
+                        and exact_search.reusable_url_guard.action_comparison
+                        .conflicts
+                        and exact_search.reusable_url_guard.marker_evidence
+                        .comparison.conflicting_categories
+                        else DecisionReason.REUSABLE_URL_ACTION_CONFLICT
+                        if exact_search.reusable_url_guard is not None
+                        and exact_search.reusable_url_guard.action_comparison
+                        .conflicts
                         else DecisionReason.REUSABLE_URL_MARKER_CONFLICT
                         if exact_search.reusable_url_guard is not None
                         and exact_search.reusable_url_guard.marker_evidence
