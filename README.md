@@ -107,6 +107,17 @@ python -m app.cli stats
 Ожидаемая форма результата: статьи загружены, кластеров меньше, чем статей, а
 часть сюжетов объединена в multi-article clusters.
 
+
+## Real-data clustering validation
+
+Synthetic quality gates are useful regression checks, but they do not prove
+real-world clustering accuracy on live RSS headlines and summaries. A private
+real-data annotation workflow is available in
+`docs/real_data_clustering_review.md`. It exports local SQLite articles into
+ignored `local/real_reviews/` batches, supports blind-first manual labeling,
+compiles evaluator-compatible JSONL, and evaluates the slice with
+`--case-scope global`.
+
 ## Operational source catalog
 
 `/sources` shows only operational feed subscriptions with real RSS/Atom
@@ -219,4 +230,4 @@ Benchmark выполняется в CI информационно и пока н
 - Добавить Alembic перед активным развитием схемы БД.
 - Подготовить PostgreSQL и Docker только после стабилизации локального
   прототипа.
-- Собрать вручную размеченную выборку из реальных RSS-заголовков и лидов.
+- Real-data annotation workflow available; first manual baseline pending.

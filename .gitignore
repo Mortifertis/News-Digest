@@ -220,3 +220,4 @@ __marimo__/
 # Morti News Digest local files
 .env
 morti_news_digest.db
+/local/real_reviews/

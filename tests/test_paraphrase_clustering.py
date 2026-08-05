@@ -52,3 +52,31 @@ def test_paraphrase_search_chooses_lower_scored_supported_candidate() -> None:
     assert trace["paraphrase_evidence"]["acceptance_mode"] == (
         "concept_supported"
     )
+
+
+def test_paraphrase_fixture_has_no_pairwise_errors() -> None:
+    result = run_evaluation(FIXTURE, case_scope="isolated")
+
+    assert result["false_merges"] == 0
+    assert result["false_splits"] == 0
+
+
+def test_paraphrase_fixture_rejects_negative_pairs() -> None:
+    result = run_evaluation(FIXTURE, case_scope="isolated")
+    traces = trace_by_article(result)
+    cases = {
+        "fr-port-b": "no_shared_rail_transit_domain",
+        "en-rail-b": "no_shared_service_opening_event",
+        "en-marker-b": "marker_conflict",
+    }
+
+    for article_id, reason in cases.items():
+        trace = traces[article_id]
+        evidence = trace["paraphrase_evidence"]
+        assert trace["match_type"] == "new_cluster"
+        assert evidence["outcome"] == "rejected"
+        assert reason in evidence["rejection_reasons"]
+        assert trace["decision"] == "new_cluster"
+
+    rail_evidence = traces["en-rail-b"]["paraphrase_evidence"]
+    assert "service_opening" not in rail_evidence["shared_events"]
