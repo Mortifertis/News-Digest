@@ -9,6 +9,11 @@ from sqlalchemy import select
 
 from app.db.models import FeedSubscription, FetchRun
 from app.db.session import SessionLocal
+from app.evaluation.quality_gate import (
+    QualityGateProfileName,
+    check_clustering_quality,
+    get_quality_profile,
+)
 from app.evaluation.runner import (
     EvaluationCaseScope,
     format_report,
@@ -223,6 +228,10 @@ def main() -> None:
     parser.add_argument("--trace-output", type=Path)
     parser.add_argument("--json-output", type=Path)
     parser.add_argument(
+        "--quality-profile",
+        choices=[profile.value for profile in QualityGateProfileName],
+    )
+    parser.add_argument(
         "--no-reset",
         action="store_true",
         help="Do not reset article/cluster data before load-demo.",
@@ -250,6 +259,41 @@ def main() -> None:
         run_stats()
     elif args.command == "demo-scores":
         run_demo_scores()
+    elif args.command == "check-clustering-quality":
+        if args.dataset is None:
+            parser.error("check-clustering-quality requires --dataset")
+        if args.quality_profile is None:
+            parser.error(
+                "check-clustering-quality requires --quality-profile"
+            )
+        result = run_evaluation(args.dataset, case_scope=args.case_scope)
+        print(format_report(result))
+        report = dict(result)
+        report.pop("decision_traces", None)
+        profile = get_quality_profile(args.quality_profile)
+        gate = check_clustering_quality(report, profile)
+        if gate.passed:
+            print(f"Quality gate passed: {gate.profile}")
+        else:
+            print(f"Quality gate failed: {gate.profile}")
+            for violation in gate.violations:
+                print(
+                    f"- {violation.metric_path}: expected "
+                    f"{violation.comparator} {violation.expected}, "
+                    f"actual {violation.actual}"
+                )
+        if args.json_output is not None:
+            write_json(
+                args.json_output,
+                {
+                    "dataset": str(args.dataset),
+                    "quality_gate": gate.to_dict(),
+                    "report": report,
+                },
+            )
+            print(f"JSON report written to {args.json_output}")
+        if not gate.passed:
+            raise SystemExit(1)
     elif args.command == "evaluate-clustering":
         if args.dataset is None:
             parser.error("evaluate-clustering requires --dataset")

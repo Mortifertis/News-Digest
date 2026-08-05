@@ -81,6 +81,7 @@ class ReusableUrlGuardTrace:
     shared_numbers: tuple[str, ...]
     differing_numbers: tuple[str, ...]
     action_evidence: ActionEvidenceTrace
+    rejection_reasons: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ class FuzzyMarkerTrace:
     differing_numbers: tuple[str, ...]
     outcome: Literal["compatible", "conflict"]
     action_evidence: ActionEvidenceTrace
+    rejection_reasons: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -194,6 +196,7 @@ def _guard_trace(
         shared_numbers=comparison.shared_numbers,
         differing_numbers=comparison.differing_numbers,
         action_evidence=_action_trace(guard.action_comparison),
+        rejection_reasons=guard.rejection_reasons,
     )
 
 
@@ -219,6 +222,9 @@ def _fuzzy_marker_trace(
         differing_numbers=comparison.differing_numbers,
         outcome="compatible" if candidate else "conflict",
         action_evidence=_action_trace(evaluated.action_comparison),
+        rejection_reasons=(
+            () if candidate else evaluated.rejection_reasons
+        ),
     )
 
 

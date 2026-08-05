@@ -170,3 +170,26 @@ from 0.900 to 1.000, recall remained 0.250, F1 changed from 0.391 to 0.400,
 false merges fell from 1 to 0, and false splits remained 23. In particular,
 the Elena Ward appointed/fired merge was eliminated. The holdout split was
 not evaluated during this experiment.
+
+## Action evidence contract sealing
+
+Base commit: `c06a049c38e941b0520b3575fe21bdb8380bdcd5`.
+
+This update seals the action-evidence diagnostic contract without changing
+clustering thresholds, windows, scoring, labels, or benchmark partitions. It
+fixes confirmed multilingual action patterns for French `nomination`, French
+policy-rate `relève` / `relevé` / `relevée`, and Russian approval forms split
+between active `утвердил` / `утвердила` / `утвердили` and passive `утверждён` /
+`утвержден` / `утверждена` / `утверждено` / `утверждены`.
+
+Production regression coverage now exercises action conflicts through the real
+clustering/evaluation path, including fuzzy, short-text, reusable-URL fallback,
+and mixed marker/action evidence. Rejection reasons are serialized in decision
+traces for reusable and fuzzy evidence so diagnostics expose why a candidate was
+rejected.
+
+A typed quality gate was added for smoke and authoritative adversarial-dev
+checks. The authoritative constraints preserve precision at `1.000`, allow
+recall improvements above the `0.250` floor, require F1 to remain at or above
+`0.400`, and keep false merges at zero with false splits no higher than `23`.
+No holdout run was performed for this daily-CI contract change.

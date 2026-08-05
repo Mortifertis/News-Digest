@@ -5,6 +5,7 @@ from app.services.action_evidence import (
     ActionFamily,
     ActionState,
     extract_action_profile,
+    validate_action_configuration,
 )
 
 
@@ -101,3 +102,49 @@ def test_summary_is_used_when_title_has_no_action():
 
     assert profile.resolved_states[0].state is ActionState.APPOINTED
     assert profile.resolved_states[0].source is ActionEvidenceSource.SUMMARY
+
+
+
+def test_action_configuration_is_valid():
+    validate_action_configuration()
+
+
+def test_french_nomination_and_rate_patterns():
+    nomination = extract_action_profile(
+        "Le conseil annonce la nomination de Claire Martin comme ministre",
+        "",
+        "fr",
+    )
+    raises = extract_action_profile(
+        "La banque centrale relève son taux directeur",
+        "",
+        "fr",
+    )
+    raised = extract_action_profile(
+        "Le taux directeur a été relevé",
+        "",
+        "fr",
+    )
+
+    assert nomination.resolved_states[0].state is ActionState.APPOINTED
+    assert raises.resolved_states[0].state is ActionState.RAISED
+    assert raised.resolved_states[0].state is ActionState.RAISED
+
+
+def test_russian_approval_active_and_passive_patterns():
+    active = extract_action_profile("Совет утвердил план", "", "ru")
+    passive = extract_action_profile("План утверждён советом", "", "ru")
+
+    assert active.resolved_states[0].state is ActionState.APPROVED
+    assert passive.resolved_states[0].state is ActionState.APPROVED
+
+
+@pytest.mark.parametrize(
+    ("title", "language"),
+    (
+        ("Le taux d’infection augmente", "fr"),
+        ("Уровень преступности снизился", "ru"),
+    ),
+)
+def test_avoids_multilingual_policy_false_positives(title, language):
+    assert not extract_action_profile(title, "", language).resolved_states

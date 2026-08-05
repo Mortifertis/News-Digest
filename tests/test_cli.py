@@ -258,3 +258,144 @@ def test_sweep_json_output_preserves_order(
     assert [item["threshold"] for item in sweep] == [82, 60]
     assert all("decision_traces" not in item for item in sweep)
     assert "Threshold  Precision" in capsys.readouterr().out
+
+
+def quality_report():
+    return {
+        "articles": 1,
+        "expected_stories": 1,
+        "predicted_clusters": 1,
+        "pairwise_precision": 1.0,
+        "pairwise_recall": 1.0,
+        "pairwise_f1": 1.0,
+        "false_merges": 0,
+        "false_splits": 0,
+        "false_merge_rate": 0.0,
+        "case_scope_resolved": "global",
+        "case_count": 1,
+        "by_language": {},
+        "by_scenario": {
+            "near_duplicate_smoke": {
+                "articles": 1,
+                "expected_stories": 1,
+                "expected_pairs": 0,
+                "predicted_pairs": 0,
+                "pairwise_precision": 1.0,
+                "pairwise_recall": 1.0,
+                "pairwise_f1": 1.0,
+                "false_merges": 0,
+                "false_splits": 0,
+            },
+        },
+        "similarity_scores": {"count": 0, "buckets": {}},
+        "match_types": {"new_cluster": 1},
+        "error_clusters": [],
+        "split_stories": [],
+        "decision_traces": [{"not": "exported"}],
+    }
+
+
+def test_check_clustering_quality_command_passes(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    monkeypatch.setattr(
+        cli, "run_evaluation", lambda path, case_scope: quality_report()
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "morti-news-digest",
+            "check-clustering-quality",
+            "--dataset",
+            str(tmp_path / "input.jsonl"),
+            "--quality-profile",
+            "smoke",
+        ],
+    )
+
+    cli.main()
+
+    assert "Quality gate passed: smoke" in capsys.readouterr().out
+
+
+def test_check_clustering_quality_command_fails(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    report = quality_report()
+    report["pairwise_precision"] = 0.5
+    monkeypatch.setattr(cli, "run_evaluation", lambda path, case_scope: report)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "morti-news-digest",
+            "check-clustering-quality",
+            "--dataset",
+            str(tmp_path / "input.jsonl"),
+            "--quality-profile",
+            "smoke",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 1
+    assert "Quality gate failed: smoke" in capsys.readouterr().out
+
+
+def test_check_clustering_quality_json_output(
+    monkeypatch, tmp_path
+) -> None:
+    output_path = tmp_path / "quality.json"
+    monkeypatch.setattr(
+        cli, "run_evaluation", lambda path, case_scope: quality_report()
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "morti-news-digest",
+            "check-clustering-quality",
+            "--dataset",
+            str(tmp_path / "input.jsonl"),
+            "--quality-profile",
+            "smoke",
+            "--json-output",
+            str(output_path),
+        ],
+    )
+
+    cli.main()
+
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    assert payload["quality_gate"]["passed"] is True
+    assert "decision_traces" not in payload["report"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["morti-news-digest", "check-clustering-quality", "--dataset", "x"],
+        [
+            "morti-news-digest",
+            "check-clustering-quality",
+            "--dataset",
+            "x",
+            "--quality-profile",
+            "unknown",
+        ],
+        [
+            "morti-news-digest",
+            "check-clustering-quality",
+            "--quality-profile",
+            "smoke",
+        ],
+    ],
+)
+def test_check_clustering_quality_parser_errors(monkeypatch, argv) -> None:
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with pytest.raises(SystemExit):
+        cli.main()
