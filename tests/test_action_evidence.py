@@ -148,3 +148,78 @@ def test_russian_approval_active_and_passive_patterns():
 )
 def test_avoids_multilingual_policy_false_positives(title, language):
     assert not extract_action_profile(title, "", language).resolved_states
+
+
+def test_action_states_by_family_is_immutable():
+    from app.services.action_evidence import ACTION_STATES_BY_FAMILY
+
+    with pytest.raises(TypeError):
+        ACTION_STATES_BY_FAMILY[ActionFamily.PERSONNEL_ROLE] = frozenset()
+
+    assert isinstance(
+        ACTION_STATES_BY_FAMILY[ActionFamily.PERSONNEL_ROLE], frozenset
+    )
+
+
+def _copy_actions(actions):
+    return {
+        language: {
+            family: {
+                state: tuple(patterns)
+                for state, patterns in states.items()
+            }
+            for family, states in families.items()
+        }
+        for language, families in actions.items()
+    }
+
+
+def _copy_contexts(contexts):
+    return {
+        language: {
+            family: tuple(values)
+            for family, values in families.items()
+        }
+        for language, families in contexts.items()
+    }
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    (
+        lambda actions, contexts: actions["en"][
+            ActionFamily.PERSONNEL_ROLE
+        ].pop(ActionState.REMOVED),
+        lambda actions, contexts: actions["en"][
+            ActionFamily.PERSONNEL_ROLE
+        ].__setitem__(ActionState.APPROVED, (r"approved",)),
+        lambda actions, contexts: actions["en"][
+            ActionFamily.PERSONNEL_ROLE
+        ].__setitem__(ActionState.APPOINTED, ()),
+        lambda actions, contexts: actions["en"][
+            ActionFamily.PERSONNEL_ROLE
+        ].__setitem__(ActionState.APPOINTED, ("",)),
+        lambda actions, contexts: actions["en"][
+            ActionFamily.PERSONNEL_ROLE
+        ].__setitem__(ActionState.APPOINTED, ("(",)),
+        lambda actions, contexts: contexts["en"].pop(
+            ActionFamily.PERSONNEL_ROLE
+        ),
+        lambda actions, contexts: contexts["en"].__setitem__(
+            ActionFamily.PERSONNEL_ROLE, ("",)
+        ),
+    ),
+)
+def test_validate_action_configuration_rejects_invalid_tables(
+    monkeypatch, mutate
+):
+    import app.services.action_evidence as action_evidence
+
+    actions = _copy_actions(action_evidence._ACTIONS)
+    contexts = _copy_contexts(action_evidence._CONTEXTS)
+    mutate(actions, contexts)
+    monkeypatch.setattr(action_evidence, "_ACTIONS", actions)
+    monkeypatch.setattr(action_evidence, "_CONTEXTS", contexts)
+
+    with pytest.raises(ValueError):
+        action_evidence.validate_action_configuration()

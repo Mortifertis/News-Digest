@@ -4,6 +4,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from types import MappingProxyType
 
 from app.db.models import Article
 from app.services.content_evidence import normalize_evidence_text
@@ -30,21 +31,23 @@ class ActionEvidenceSource(StrEnum):
     SUMMARY = "summary"
 
 
-ACTION_STATES_BY_FAMILY: Mapping[ActionFamily, frozenset[ActionState]] = {
-    ActionFamily.PERSONNEL_ROLE: frozenset((
-        ActionState.APPOINTED,
-        ActionState.REMOVED,
-    )),
-    ActionFamily.DECISION_OUTCOME: frozenset((
-        ActionState.APPROVED,
-        ActionState.REJECTED,
-    )),
-    ActionFamily.POLICY_RATE: frozenset((
-        ActionState.RAISED,
-        ActionState.LOWERED,
-        ActionState.HELD,
-    )),
-}
+ACTION_STATES_BY_FAMILY: Mapping[ActionFamily, frozenset[ActionState]] = (
+    MappingProxyType({
+        ActionFamily.PERSONNEL_ROLE: frozenset((
+            ActionState.APPOINTED,
+            ActionState.REMOVED,
+        )),
+        ActionFamily.DECISION_OUTCOME: frozenset((
+            ActionState.APPROVED,
+            ActionState.REJECTED,
+        )),
+        ActionFamily.POLICY_RATE: frozenset((
+            ActionState.RAISED,
+            ActionState.LOWERED,
+            ActionState.HELD,
+        )),
+    })
+)
 
 
 @dataclass(frozen=True)
@@ -252,35 +255,95 @@ _CONTEXTS = {
 
 def validate_action_configuration() -> None:
     """Validate static action evidence pattern configuration."""
-    configured_families: set[ActionFamily] = set()
-    for language, family_patterns in _ACTIONS.items():
-        context_families = set(_CONTEXTS.get(language, {}))
-        for family, states in family_patterns.items():
-            configured_families.add(family)
-            if family not in context_families:
+    supported_languages = ("en", "fr", "ru")
+    expected_families = set(ActionFamily)
+
+    for language in supported_languages:
+        family_patterns = _ACTIONS.get(language)
+        if family_patterns is None:
+            raise ValueError(
+                f"missing action patterns for language: {language}"
+            )
+
+        configured_families = set(family_patterns)
+        if configured_families != expected_families:
+            missing = expected_families - configured_families
+            extra = configured_families - expected_families
+            details = _format_configuration_difference(missing, extra)
+            raise ValueError(
+                f"invalid action families for {language}: {details}"
+            )
+
+        family_contexts = _CONTEXTS.get(language)
+        if family_contexts is None:
+            raise ValueError(f"missing contexts for language: {language}")
+        context_families = set(family_contexts)
+        if context_families != expected_families:
+            missing = expected_families - context_families
+            extra = context_families - expected_families
+            details = _format_configuration_difference(missing, extra)
+            raise ValueError(
+                f"invalid context families for {language}: {details}"
+            )
+
+        for family in ActionFamily:
+            states = family_patterns[family]
+            configured_states = set(states)
+            expected_states = ACTION_STATES_BY_FAMILY[family]
+            if configured_states != expected_states:
+                missing = expected_states - configured_states
+                extra = configured_states - expected_states
+                details = _format_configuration_difference(missing, extra)
+                raise ValueError(
+                    f"invalid states for {language}:{family.value}: "
+                    f"{details}"
+                )
+
+            contexts = family_contexts[family]
+            if not contexts:
                 raise ValueError(
                     f"missing contexts for {language}:{family.value}"
                 )
-            allowed_states = ACTION_STATES_BY_FAMILY[family]
-            for state, patterns in states.items():
-                if state not in allowed_states:
+            for context in contexts:
+                if not isinstance(context, str) or not context:
                     raise ValueError(
-                        f"invalid state {state.value} for {family.value}"
+                        f"invalid context for {language}:{family.value}"
                     )
+
+            for state in expected_states:
+                patterns = states[state]
                 if not patterns:
                     raise ValueError(
                         f"missing patterns for {language}:"
                         f"{family.value}:{state.value}"
                     )
-        for family in family_patterns:
-            if family not in context_families:
-                raise ValueError(
-                    f"missing contexts for {language}:{family.value}"
-                )
-    missing = set(ActionFamily) - configured_families
+                for pattern in patterns:
+                    if not isinstance(pattern, str) or not pattern:
+                        raise ValueError(
+                            f"invalid pattern for {language}:"
+                            f"{family.value}:{state.value}"
+                        )
+                    try:
+                        re.compile(pattern)
+                    except re.error as exc:
+                        raise ValueError(
+                            f"invalid regex for {language}:"
+                            f"{family.value}:{state.value}:{pattern}"
+                        ) from exc
+
+
+def _format_configuration_difference(
+    missing: set[StrEnum], extra: set[StrEnum]
+) -> str:
+    """Return deterministic configuration difference details."""
+    parts = []
     if missing:
-        names = ", ".join(sorted(family.value for family in missing))
-        raise ValueError(f"missing action patterns for families: {names}")
+        names = ", ".join(sorted(item.value for item in missing))
+        parts.append(f"missing={names}")
+    if extra:
+        names = ", ".join(sorted(item.value for item in extra))
+        parts.append(f"extra={names}")
+    return "; ".join(parts) or "no difference"
 
 
 validate_action_configuration()

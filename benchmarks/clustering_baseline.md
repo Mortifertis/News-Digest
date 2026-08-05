@@ -193,3 +193,28 @@ checks. The authoritative constraints preserve precision at `1.000`, allow
 recall improvements above the `0.250` floor, require F1 to remain at or above
 `0.400`, and keep false merges at zero with false splits no higher than `23`.
 No holdout run was performed for this daily-CI contract change.
+
+## End-to-end action contract coverage
+
+Base commit: `f8220b4599f1a16002244d0ff943c1b824c1138c`.
+
+This contract update adds a production regression suite in
+`tests/test_action_conflicts.py` and a deterministic synthetic fixture in
+`tests/fixtures/clustering_action_conflicts.jsonl`. The suite exercises the
+real clustering/evaluation path for multilingual personnel action conflicts,
+same-state compatibility, decision outcomes, policy-rate actions, short-text
+vetoes, reusable-URL rejection, reusable-to-fuzzy fallback, fuzzy fallback, mixed
+marker/action conflicts, and ambiguous action profiles.
+
+The fixture is intentionally isolated from the authoritative adversarial
+development and holdout corpora. It protects specific trace and provenance
+contracts: rejected candidates stay inside nested evidence traces, compatible
+fallback candidates populate the main candidate fields, reusable and fuzzy
+candidate provenance are not mixed, and JSON trace output remains deterministic
+and JSON-compatible.
+
+No clustering policy, threshold, candidate window, scoring behavior, benchmark
+label, dev/holdout split, or quality-profile constraint was changed. The smoke
+and adversarial-dev quality gates remain the authoritative regression checks for
+current production metrics. The holdout corpus was not run for this contract
+commit.

@@ -125,6 +125,21 @@ def _resolve_scope(
     return requested
 
 
+def _json_compatible(value: object) -> object:
+    if isinstance(value, StrEnum):
+        return value.value
+    if isinstance(value, tuple):
+        return tuple(_json_compatible(item) for item in value)
+    if isinstance(value, list):
+        return [_json_compatible(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _json_compatible(item)
+            for key, item in value.items()
+        }
+    return value
+
+
 def _add_candidate_keys(
     trace: dict[str, object], group_key: str
 ) -> dict[str, object]:
@@ -261,7 +276,9 @@ def _run_record_group(
                 for record in records
             }
             for raw_trace in raw_traces:
-                trace = _add_candidate_keys(raw_trace.to_dict(), group_key)
+                trace = _add_candidate_keys(
+                    _json_compatible(raw_trace.to_dict()), group_key
+                )
                 trace["evaluation_case_id"] = cases_by_article[
                     raw_trace.article_id
                 ]
