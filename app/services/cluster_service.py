@@ -15,6 +15,8 @@ from app.services.deduplicator import (
     ExactSearchResult,
     FuzzyCandidate,
     FuzzyCandidateEvaluation,
+    ParaphraseCandidate,
+    ParaphraseCandidateEvaluation,
     ReusableUrlGuardDecision,
     ShortTextCandidate,
     ShortTextCandidateEvaluation,
@@ -22,6 +24,7 @@ from app.services.deduplicator import (
     decide_fuzzy_match,
     find_exact_match_diagnostics,
     find_fuzzy_candidate_diagnostics,
+    find_paraphrase_candidate_diagnostics,
     find_short_text_candidate_diagnostics,
     fuzzy_threshold,
     score_article_pair,
@@ -51,6 +54,7 @@ class DecisionReason(StrEnum):
     SHORT_TEXT_ACTION_CONFLICT = "short_text_action_conflict"
     FUZZY_ACTION_CONFLICT = "fuzzy_action_conflict"
     FUZZY_EVIDENCE_CONFLICT = "fuzzy_evidence_conflict"
+    PARAPHRASE_ACCEPTED = "paraphrase_accepted"
 
 
 @dataclass(frozen=True)
@@ -143,6 +147,32 @@ def _action_trace(comparison: ActionComparison) -> ActionEvidenceTrace:
     )
 
 
+
+
+@dataclass(frozen=True)
+class ParaphraseEvidenceTrace:
+    candidate_cluster_id: int | None
+    candidate_article_id: str | None
+    title_score: float | None
+    full_text_score: float | None
+    final_score: float | None
+    time_delta_hours: float | None
+    input_domains: tuple[str, ...]
+    candidate_domains: tuple[str, ...]
+    shared_domains: tuple[str, ...]
+    input_events: tuple[str, ...]
+    candidate_events: tuple[str, ...]
+    shared_events: tuple[str, ...]
+    shared_anchors: tuple[str, ...]
+    distinctive_anchors: tuple[str, ...]
+    marker_conflicts: tuple[str, ...]
+    action_conflicts: tuple[str, ...]
+    acceptance_mode: str | None
+    effective_score_floor: float | None
+    rejection_reasons: tuple[str, ...]
+    outcome: Literal["accepted", "rejected"]
+
+
 @dataclass(frozen=True)
 class DecisionTrace:
     article_id: str
@@ -160,6 +190,7 @@ class DecisionTrace:
     reusable_url_guard: ReusableUrlGuardTrace | None = None
     short_text_evidence: ShortTextTrace | None = None
     fuzzy_marker_evidence: FuzzyMarkerTrace | None = None
+    paraphrase_evidence: ParaphraseEvidenceTrace | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Return a deterministic, JSON-compatible representation."""
@@ -273,6 +304,53 @@ def _short_trace(
     )
 
 
+
+def _profile_values(profile, field: str) -> tuple[str, ...]:
+    return tuple(sorted({item.value for item in getattr(profile, field)}))
+
+
+def _paraphrase_trace(
+    candidate: ParaphraseCandidate | None,
+    best_rejected: ParaphraseCandidateEvaluation | None,
+    outcome: Literal["accepted", "rejected"],
+) -> ParaphraseEvidenceTrace | None:
+    evaluated = candidate or best_rejected
+    if evaluated is None:
+        return None
+    comparison = evaluated.comparison
+    return ParaphraseEvidenceTrace(
+        candidate_cluster_id=evaluated.cluster.id,
+        candidate_article_id=_article_identifier(evaluated.article),
+        title_score=comparison.title_score,
+        full_text_score=comparison.full_text_score,
+        final_score=comparison.final_score,
+        time_delta_hours=comparison.time_delta_hours,
+        input_domains=_profile_values(comparison.input_profile, "domains"),
+        candidate_domains=_profile_values(
+            comparison.candidate_profile, "domains"
+        ),
+        shared_domains=comparison.shared_domains,
+        input_events=_profile_values(comparison.input_profile, "events"),
+        candidate_events=_profile_values(
+            comparison.candidate_profile, "events"
+        ),
+        shared_events=comparison.shared_events,
+        shared_anchors=comparison.shared_anchors,
+        distinctive_anchors=comparison.distinctive_anchors,
+        marker_conflicts=comparison.marker_conflicts,
+        action_conflicts=comparison.action_conflicts,
+        acceptance_mode=(
+            candidate.acceptance.mode.value if candidate else None
+        ),
+        effective_score_floor=(
+            candidate.acceptance.effective_score_floor if candidate else None
+        ),
+        rejection_reasons=(
+            best_rejected.rejection_reasons if best_rejected else ()
+        ),
+        outcome=outcome,
+    )
+
 def cluster_articles(
     session: Session,
     decision_traces: list[DecisionTrace] | None = None,
@@ -302,6 +380,7 @@ def cluster_articles(
             "reusable_url_guard": None,
             "short_text_evidence": None,
             "fuzzy_marker_evidence": None,
+            "paraphrase_evidence": None,
         }
         exact_search: ExactSearchResult = find_exact_match_diagnostics(
             session, article
@@ -420,26 +499,57 @@ def cluster_articles(
                     decision_reason=DecisionReason.FUZZY_ACCEPTED,
                 )
             else:
-                seen = (
-                    article.published_at
-                    or article.created_at
-                    or datetime.now(UTC)
-                )
-                cluster = StoryCluster(
-                    title=article.title,
-                    lead_article_id=article.id,
-                    language=article.language,
-                    first_seen_at=seen,
-                    last_seen_at=seen,
-                )
-                session.add(cluster)
-                session.flush()
-                score = 100.0
-                match_type = "new_cluster"
-                reason = (
-                    DecisionReason.BELOW_THRESHOLD
-                    if candidate is not None
-                    else (
+                paraphrase_search = None
+                paraphrase_candidate = None
+                if not is_short:
+                    paraphrase_search = find_paraphrase_candidate_diagnostics(
+                        session, article
+                    )
+                    paraphrase_candidate = paraphrase_search.candidate
+                    trace_values["paraphrase_evidence"] = _paraphrase_trace(
+                        paraphrase_candidate,
+                        paraphrase_search.best_rejected,
+                        "accepted" if paraphrase_candidate else "rejected",
+                    )
+                if paraphrase_candidate is not None:
+                    comparison = paraphrase_candidate.comparison
+                    cluster = paraphrase_candidate.cluster
+                    score = comparison.final_score
+                    match_type = "paraphrase"
+                    trace_values.update(
+                        decision="matched",
+                        decision_reason=DecisionReason.PARAPHRASE_ACCEPTED,
+                        match_type=match_type,
+                        candidate_cluster_id=cluster.id,
+                        candidate_article_id=_article_identifier(
+                            paraphrase_candidate.article
+                        ),
+                        title_score=comparison.title_score,
+                        full_text_score=comparison.full_text_score,
+                        final_score=comparison.final_score,
+                        time_delta_hours=comparison.time_delta_hours,
+                    )
+                else:
+                    seen = (
+                        article.published_at
+                        or article.created_at
+                        or datetime.now(UTC)
+                    )
+                    cluster = StoryCluster(
+                        title=article.title,
+                        lead_article_id=article.id,
+                        language=article.language,
+                        first_seen_at=seen,
+                        last_seen_at=seen,
+                    )
+                    session.add(cluster)
+                    session.flush()
+                    score = 100.0
+                    match_type = "new_cluster"
+                    reason = (
+                        DecisionReason.BELOW_THRESHOLD
+                        if candidate is not None
+                        else (
                         DecisionReason.SHORT_TEXT_ACTION_CONFLICT
                         if short_search is not None
                         and short_search.best_rejected is not None
@@ -473,9 +583,9 @@ def cluster_articles(
                             absence_reason
                             or DecisionReason.NO_CANDIDATE_IN_WINDOW
                         )
+                        )
                     )
-                )
-                trace_values["decision_reason"] = reason
+                    trace_values["decision_reason"] = reason
         seen_at = (
             article.published_at or article.created_at or datetime.now(UTC)
         )

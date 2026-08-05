@@ -76,10 +76,10 @@ ADVERSARIAL_DEV_PROFILE = ClusteringQualityProfile(
     name=QualityGateProfileName.ADVERSARIAL_DEV,
     required_case_scope="isolated",
     min_precision=1.0,
-    min_recall=0.25,
-    min_f1=0.4,
+    min_recall=0.333,
+    min_f1=0.5,
     max_false_merges=0,
-    max_false_splits=23,
+    max_false_splits=20,
     scenarios=(
         ScenarioQualityConstraint(
             "short_text",
@@ -101,6 +101,14 @@ ADVERSARIAL_DEV_PROFILE = ClusteringQualityProfile(
         ScenarioQualityConstraint("time_boundary", max_false_merges=0),
         ScenarioQualityConstraint(
             "same_entity_different_event", max_false_merges=0
+        ),
+        ScenarioQualityConstraint(
+            "same_event_paraphrase",
+            min_precision=1.0,
+            min_recall=1.0,
+            min_f1=1.0,
+            max_false_merges=0,
+            max_false_splits=0,
         ),
     ),
 )

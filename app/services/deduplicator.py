@@ -22,6 +22,12 @@ from app.services.content_evidence import (
     normalize_evidence_text,
     shared_content_anchors,
 )
+from app.services.paraphrase_evidence import (
+    ParaphraseAcceptance,
+    ParaphraseComparison,
+    compare_article_paraphrase_evidence,
+    evaluate_paraphrase_acceptance,
+)
 from app.services.settings_service import get_int_setting
 from app.services.url_policy import is_reusable_canonical_url
 
@@ -144,6 +150,31 @@ class FuzzySearchResult:
     candidate: FuzzyCandidate | None
     best_rejected: FuzzyCandidateEvaluation | None
     absence_reason: FuzzySearchReason | None
+
+
+
+
+@dataclass(frozen=True)
+class ParaphraseCandidate:
+    cluster: StoryCluster
+    article: Article
+    comparison: ParaphraseComparison
+    acceptance: ParaphraseAcceptance
+
+
+@dataclass(frozen=True)
+class ParaphraseCandidateEvaluation:
+    cluster: StoryCluster
+    article: Article
+    comparison: ParaphraseComparison
+    rejection_reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ParaphraseSearchResult:
+    candidate: ParaphraseCandidate | None
+    best_rejected: ParaphraseCandidateEvaluation | None
+    absence_reason: str | None
 
 
 @dataclass(frozen=True)
@@ -716,6 +747,149 @@ def find_fuzzy_candidate_diagnostics(
         best_candidate, rejected[0] if rejected else None, None
     )
 
+
+
+def _paraphrase_rejection_reasons(
+    comparison: ParaphraseComparison,
+    *,
+    min_text_length_for_fuzzy: int,
+    anchor_score_floor: int,
+    concept_score_floor: int,
+    window_hours: int,
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if comparison.marker_conflicts:
+        reasons.append("marker_conflict")
+    if comparison.action_conflicts:
+        reasons.append("action_conflict")
+    if comparison.time_delta_hours > window_hours:
+        reasons.append("outside_time_window")
+    if comparison.final_score < concept_score_floor:
+        reasons.append("concept_score_below_floor")
+    if "rail_transit" not in comparison.shared_domains:
+        reasons.append("no_shared_rail_transit_domain")
+    if "service_opening" not in comparison.shared_events:
+        reasons.append("no_shared_service_opening_event")
+    if len(comparison.shared_anchors) < 2:
+        reasons.append("insufficient_shared_anchors")
+    distinctive = comparison.distinctive_anchors
+    if not distinctive:
+        reasons.append("no_distinctive_anchor")
+    elif len(distinctive) == 1 and len(distinctive[0]) < 7:
+        reasons.append("distinctive_anchor_too_short")
+    if comparison.final_score < anchor_score_floor:
+        reasons.append("anchor_score_below_floor")
+    if len(comparison.shared_anchors) < 4:
+        reasons.append("insufficient_anchor_rich_anchors")
+    if comparison.input_text_length < min_text_length_for_fuzzy:
+        reasons.append("input_text_too_short")
+    if comparison.candidate_text_length < min_text_length_for_fuzzy:
+        reasons.append("candidate_text_too_short")
+    return tuple(reasons)
+
+
+def find_paraphrase_candidate_diagnostics(
+    session: Session,
+    article: Article,
+) -> ParaphraseSearchResult:
+    window_hours = get_int_setting(
+        session, "paraphrase_candidate_window_hours", 12
+    )
+    event_time = article_event_time(article)
+    since = event_time - timedelta(hours=window_hours)
+    until = event_time + timedelta(hours=window_hours)
+    clusters = _candidate_clusters(session, article, since, until)
+    if not clusters:
+        return ParaphraseSearchResult(None, None, "no_candidate_in_window")
+    min_length = get_int_setting(session, "min_text_length_for_fuzzy", 100)
+    anchor_floor = get_int_setting(
+        session, "paraphrase_anchor_score_floor", 55
+    )
+    concept_floor = get_int_setting(
+        session, "paraphrase_concept_score_floor", 40
+    )
+    accepted: list[ParaphraseCandidate] = []
+    rejected: list[ParaphraseCandidateEvaluation] = []
+    for cluster in clusters:
+        for candidate in _cluster_articles(
+            session, cluster, article, since, until
+        ):
+            score = score_article_pair(article, candidate)
+            comparison = compare_article_paraphrase_evidence(
+                article,
+                candidate,
+                title_score=score.title_score,
+                full_text_score=score.full_text_score,
+                final_score=score.final_score,
+                time_delta_hours=_time_delta_hours(article, candidate),
+            )
+            acceptance = evaluate_paraphrase_acceptance(
+                comparison,
+                min_text_length_for_fuzzy=min_length,
+                anchor_score_floor=anchor_floor,
+                concept_score_floor=concept_floor,
+                window_hours=window_hours,
+            )
+            if acceptance is None:
+                rejected.append(ParaphraseCandidateEvaluation(
+                    cluster, candidate, comparison,
+                    _paraphrase_rejection_reasons(
+                        comparison,
+                        min_text_length_for_fuzzy=min_length,
+                        anchor_score_floor=anchor_floor,
+                        concept_score_floor=concept_floor,
+                        window_hours=window_hours,
+                    ),
+                ))
+            else:
+                accepted.append(ParaphraseCandidate(
+                    cluster, candidate, comparison, acceptance
+                ))
+    accepted.sort(key=_paraphrase_candidate_rank)
+    rejected.sort(key=_paraphrase_rejected_rank)
+    return ParaphraseSearchResult(
+        accepted[0] if accepted else None,
+        None if accepted else (rejected[0] if rejected else None),
+        None if accepted else "insufficient_paraphrase_evidence",
+    )
+
+
+def _paraphrase_candidate_rank(
+    item: ParaphraseCandidate,
+) -> tuple[float | int | str, ...]:
+    concept = item.acceptance.mode.value == "concept_supported"
+    comparison = item.comparison
+    return (
+        0 if concept else 1,
+        -len(comparison.shared_events),
+        -len(comparison.shared_domains),
+        -len(comparison.distinctive_anchors),
+        -len(comparison.shared_anchors),
+        -comparison.final_score,
+        -comparison.full_text_score,
+        comparison.time_delta_hours,
+        -article_event_time(item.article).timestamp(),
+        item.article.id,
+    )
+
+
+def _paraphrase_rejected_rank(
+    item: ParaphraseCandidateEvaluation,
+) -> tuple[float | int | str, ...]:
+    comparison = item.comparison
+    return (
+        len(comparison.marker_conflicts),
+        len(comparison.action_conflicts),
+        -len(comparison.shared_events),
+        -len(comparison.shared_domains),
+        -len(comparison.distinctive_anchors),
+        -len(comparison.shared_anchors),
+        -comparison.final_score,
+        -comparison.full_text_score,
+        comparison.time_delta_hours,
+        -article_event_time(item.article).timestamp(),
+        item.article.id,
+    )
 
 def fuzzy_threshold(session: Session, article: Article) -> int:
     return get_int_setting(
