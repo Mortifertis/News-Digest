@@ -134,3 +134,22 @@ Diagnostics expose resolved states, ambiguous families, shared states, and
 conflicts. A rejected reusable-URL or higher-scoring fuzzy candidate does not
 stop the search: exact-hash, short-text, and compatible fuzzy fallbacks retain
 their existing order and acceptance requirements.
+
+## Evaluation vs quality gates
+
+`evaluate-clustering` is a diagnostic command: it runs the production
+clustering path over a JSONL corpus and reports metrics, traces, false merges,
+and false splits. `check-clustering-quality` runs the same evaluator and then
+applies a typed quality profile. CI uses the gate command so benchmark
+regressions fail the build instead of merely printing numbers.
+
+The authoritative daily profile is `adversarial-dev` on
+`benchmarks/clustering_adversarial_dev.jsonl` with isolated `case_id` scope. Its
+constraints are minimum precision/recall/F1 values and maximum false-merge /
+false-split counts, not exact snapshots. This lets future production changes
+improve recall or reduce false splits without breaking the gate, while still
+blocking precision regressions and scenario-specific false merges.
+
+The holdout split is intentionally not run in daily CI. It remains reserved for
+less frequent validation after development decisions have been made against the
+dev split, reducing accidental tuning against holdout labels.

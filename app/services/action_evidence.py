@@ -1,6 +1,7 @@
 """Conservative, multilingual action-polarity evidence."""
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -27,6 +28,23 @@ class ActionState(StrEnum):
 class ActionEvidenceSource(StrEnum):
     TITLE = "title"
     SUMMARY = "summary"
+
+
+ACTION_STATES_BY_FAMILY: Mapping[ActionFamily, frozenset[ActionState]] = {
+    ActionFamily.PERSONNEL_ROLE: frozenset((
+        ActionState.APPOINTED,
+        ActionState.REMOVED,
+    )),
+    ActionFamily.DECISION_OUTCOME: frozenset((
+        ActionState.APPROVED,
+        ActionState.REJECTED,
+    )),
+    ActionFamily.POLICY_RATE: frozenset((
+        ActionState.RAISED,
+        ActionState.LOWERED,
+        ActionState.HELD,
+    )),
+}
 
 
 @dataclass(frozen=True)
@@ -107,7 +125,8 @@ _ACTIONS = {
     "fr": {
         ActionFamily.PERSONNEL_ROLE: {
             ActionState.APPOINTED: (
-                r"nomm(?:e|é|ée|ation)", r"désign(?:e|é|ée)",
+                r"nomm(?:e|é|ée)", r"nomination",
+                r"désign(?:e|é|ée)",
             ),
             ActionState.REMOVED: (
                 r"limog(?:e|é|ée)", r"révoqu(?:e|é|ée)",
@@ -124,7 +143,8 @@ _ACTIONS = {
         },
         ActionFamily.POLICY_RATE: {
             ActionState.RAISED: (
-                r"relèv(?:e|é)", r"augment(?:e|é)", r"hausse",
+                r"relève", r"relevé(?:e)?",
+                r"augment(?:e|é)", r"hausse",
             ),
             ActionState.LOWERED: (
                 r"abaiss(?:e|é)", r"réduit(?:e)?", r"baisse",
@@ -151,7 +171,8 @@ _ACTIONS = {
             ActionState.APPROVED: (
                 r"одобр(?:ил|ила|или|ен|ена)",
                 r"прин(?:ял|яла|яли|ят|ята)",
-                r"утверд(?:ил|ила|или|ждён|ждена)",
+                r"утверд(?:ил|ила|или)",
+                r"утвержд(?:ён|ен|ена|ено|ены)",
             ),
             ActionState.REJECTED: (
                 r"отклонил(?:а|и)?", r"отклонён|отклонена",
@@ -188,6 +209,8 @@ _CONTEXTS = {
         ActionFamily.POLICY_RATE: (
             "interest rate", "benchmark rate", "policy rate",
             "borrowing cost", "central bank", "fed rate", "bank rate",
+            "federal reserve", "reserve bank",
+            "monetary policy committee", "ecb", "bank of england",
         ),
     },
     "fr": {
@@ -201,8 +224,9 @@ _CONTEXTS = {
             "accord", "plan",
         ),
         ActionFamily.POLICY_RATE: (
-            "taux", "taux directeur", "taux d’intérêt",
-            "coût du crédit",
+            "taux directeur", "taux d’intérêt", "coût du crédit",
+            "banque centrale", "banque centrale européenne", "bce",
+            "réserve fédérale", "conseil des gouverneurs",
         ),
     },
     "ru": {
@@ -219,9 +243,47 @@ _CONTEXTS = {
         ActionFamily.POLICY_RATE: (
             "ставка", "ставку", "ставки", "ключевая ставка",
             "процентная ставка", "стоимость заимствований",
+            "центральный банк", "центробанк", "банк россии",
+            "цб", "фрс", "ецб",
         ),
     },
 }
+
+
+def validate_action_configuration() -> None:
+    """Validate static action evidence pattern configuration."""
+    configured_families: set[ActionFamily] = set()
+    for language, family_patterns in _ACTIONS.items():
+        context_families = set(_CONTEXTS.get(language, {}))
+        for family, states in family_patterns.items():
+            configured_families.add(family)
+            if family not in context_families:
+                raise ValueError(
+                    f"missing contexts for {language}:{family.value}"
+                )
+            allowed_states = ACTION_STATES_BY_FAMILY[family]
+            for state, patterns in states.items():
+                if state not in allowed_states:
+                    raise ValueError(
+                        f"invalid state {state.value} for {family.value}"
+                    )
+                if not patterns:
+                    raise ValueError(
+                        f"missing patterns for {language}:"
+                        f"{family.value}:{state.value}"
+                    )
+        for family in family_patterns:
+            if family not in context_families:
+                raise ValueError(
+                    f"missing contexts for {language}:{family.value}"
+                )
+    missing = set(ActionFamily) - configured_families
+    if missing:
+        names = ", ".join(sorted(family.value for family in missing))
+        raise ValueError(f"missing action patterns for families: {names}")
+
+
+validate_action_configuration()
 
 
 def _mentions(
