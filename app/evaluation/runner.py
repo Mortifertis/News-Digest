@@ -154,6 +154,7 @@ def _add_candidate_keys(
         "reusable_url_guard",
         "short_text_evidence",
         "fuzzy_marker_evidence",
+        "paraphrase_evidence",
     ):
         nested = trace.get(name)
         if isinstance(nested, dict):

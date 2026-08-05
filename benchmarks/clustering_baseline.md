@@ -218,3 +218,23 @@ label, dev/holdout split, or quality-profile constraint was changed. The smoke
 and adversarial-dev quality gates remain the authoritative regression checks for
 current production metrics. The holdout corpus was not run for this contract
 commit.
+
+## Conservative same-event paraphrase experiment
+
+Base commit: `2d530f1792212e9187b1819ada1a6fc1868f2a99`.
+
+This experiment adds a separate conservative paraphrase fallback after the
+standard fuzzy policy. It keeps the fuzzy score formula and language thresholds
+unchanged, and introduces two narrower acceptance modes:
+
+- `anchor_rich`, with score floor `55`, for long articles that share at least
+  four non-numeric content anchors and have no marker/action conflicts.
+- `concept_supported`, with score floor `40`, for the narrow rail-transit
+  service-opening concept pair, requiring shared concepts plus distinctive
+  shared place/entity anchors.
+
+Expected adversarial-dev movement is from precision `1.000`, recall `0.250`,
+F1 `0.400`, false merges `0`, false splits `23` to precision `1.000`, recall
+`0.333`, F1 `0.500`, false merges `0`, false splits `20`. The three removed
+false splits are the authoritative same-event paraphrase EN museum, FR metro,
+and RU metro pairs. No holdout run was performed for this experiment.

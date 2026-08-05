@@ -172,3 +172,26 @@ blocking precision regressions and scenario-specific false merges.
 The holdout split is intentionally not run in daily CI. It remains reserved for
 less frequent validation after development decisions have been made against the
 dev split, reducing accidental tuning against holdout labels.
+
+## Standard fuzzy vs. paraphrase fallback
+
+The standard fuzzy clustering policy remains the primary high-precision path:
+it still uses title/full-text token-set scores and the existing language
+thresholds. The conservative paraphrase fallback is a separate evidence policy
+that runs only after exact, reusable-URL, short-text, and standard fuzzy paths
+have not accepted a candidate.
+
+The global fuzzy threshold is not lowered because doing so would make broad
+lexical similarity sufficient for merges. The paraphrase fallback instead adds
+structured requirements: marker/action conflicts remain hard vetoes, anchor-rich
+acceptance needs many shared content anchors, and concept-supported acceptance
+is limited to a rail-transit service-opening contract.
+
+Distinctive anchors are intentionally lightweight shared place/entity evidence,
+not full NER. The rail concept-supported path requires these anchors so that two
+articles with the same generic transit-opening concept but different cities do
+not merge.
+
+The synthetic `tests/fixtures/clustering_paraphrase_evidence.jsonl` fixture is
+isolated from the authoritative corpus and is used for regression coverage, not
+threshold tuning, dev/holdout split membership, or holdout evaluation.
