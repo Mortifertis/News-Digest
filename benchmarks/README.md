@@ -4,6 +4,25 @@ The two offline datasets serve different purposes. Both contain synthetic
 copy, not downloaded or copyrighted articles, and neither proves production
 quality.
 
+## Dataset roles
+
+### Authoritative tuning corpus
+
+The authoritative tuning corpus is the adversarial benchmark family under
+`benchmarks/`: the source `clustering_adversarial.jsonl` plus the deterministic
+`clustering_adversarial_dev.jsonl` and `clustering_adversarial_holdout.jsonl`
+partitions. Only the development partition is used while choosing thresholds,
+policies, or quality-profile constraints; the holdout partition is reserved for
+final milestone validation.
+
+### Synthetic regression fixtures
+
+Fixtures under `tests/fixtures`, including
+`clustering_action_conflicts.jsonl`, protect narrow deterministic contracts in
+the test suite. They are not authoritative quality profiles, are not used to
+tune clustering thresholds, and must not be cited as evidence of general
+clustering quality.
+
 * `clustering_smoke.jsonl` contains 225 deliberately near-duplicate
   publications in Russian, English, and French. It is a pipeline regression
   check for loading, provenance, normalization, clustering, and metrics. Its
