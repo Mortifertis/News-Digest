@@ -14,6 +14,16 @@ from app.evaluation.quality_gate import (
     check_clustering_quality,
     get_quality_profile,
 )
+from app.evaluation.real_data_review import (
+    DEFAULT_LATEST_ARTICLES,
+    DEFAULT_MAX_ARTICLES,
+    SNAPSHOT_FILES,
+    RealReviewError,
+    compile_real_benchmark,
+    parse_cli_datetime,
+    select_real_review_articles,
+    write_snapshot,
+)
 from app.evaluation.runner import (
     EvaluationCaseScope,
     format_report,
@@ -46,9 +56,7 @@ ALLOWED_INTERVALS = {0, 60, 180, 360, 720, 1440}
 
 def parse_threshold_sweep(value: str) -> list[int]:
     if not value:
-        raise argparse.ArgumentTypeError(
-            "--threshold-sweep cannot be empty"
-        )
+        raise argparse.ArgumentTypeError("--threshold-sweep cannot be empty")
     parts = value.split(",")
     if any(not part or part != part.strip() for part in parts):
         raise argparse.ArgumentTypeError(
@@ -76,9 +84,10 @@ def write_json(path: Path, value: object, *, json_lines: bool = False) -> None:
             for item in value
         )
     else:
-        content = json.dumps(
-            value, ensure_ascii=False, indent=2, sort_keys=True
-        ) + "\n"
+        content = (
+            json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+            + "\n"
+        )
     path.write_text(content, encoding="utf-8")
 
 
@@ -231,6 +240,19 @@ def main() -> None:
         "--quality-profile",
         choices=[profile.value for profile in QualityGateProfileName],
     )
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--latest-articles", type=int)
+    parser.add_argument("--created-from")
+    parser.add_argument("--created-to")
+    parser.add_argument("--fetch-run-id", type=int)
+    parser.add_argument("--languages", default="en,fr,ru")
+    parser.add_argument(
+        "--max-articles", type=int, default=DEFAULT_MAX_ARTICLES
+    )
+    parser.add_argument("--near-misses-per-article", type=int, default=3)
+    parser.add_argument("--near-miss-score-floor", type=float, default=40.0)
+    parser.add_argument("--snapshot-dir", type=Path)
+    parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--no-reset",
         action="store_true",
@@ -263,9 +285,7 @@ def main() -> None:
         if args.dataset is None:
             parser.error("check-clustering-quality requires --dataset")
         if args.quality_profile is None:
-            parser.error(
-                "check-clustering-quality requires --quality-profile"
-            )
+            parser.error("check-clustering-quality requires --quality-profile")
         result = run_evaluation(args.dataset, case_scope=args.case_scope)
         print(format_report(result))
         report = dict(result)
@@ -332,9 +352,7 @@ def main() -> None:
                 )
                 print(f"JSON report written to {args.json_output}")
         else:
-            result = run_evaluation(
-                args.dataset, case_scope=args.case_scope
-            )
+            result = run_evaluation(args.dataset, case_scope=args.case_scope)
             print(format_report(result))
             traces = result.pop("decision_traces", [])
             if args.trace_output is not None:
@@ -349,6 +367,78 @@ def main() -> None:
                 report.pop("error_clusters", None)
                 write_json(args.json_output, report)
                 print(f"JSON report written to {args.json_output}")
+
+    elif args.command == "export-real-clustering-review":
+        if args.output_dir is None:
+            parser.error("export-real-clustering-review requires --output-dir")
+        languages = tuple(
+            item.strip() for item in args.languages.split(",") if item.strip()
+        )
+        latest = args.latest_articles
+        if (
+            latest is None
+            and args.created_from is None
+            and args.fetch_run_id is None
+        ):
+            latest = DEFAULT_LATEST_ARTICLES
+        selection = {
+            "latest_articles": latest,
+            "created_from": args.created_from,
+            "created_to": args.created_to,
+            "fetch_run_id": args.fetch_run_id,
+            "languages": list(languages),
+            "max_articles": args.max_articles,
+            "near_misses_per_article": args.near_misses_per_article,
+            "near_miss_score_floor": args.near_miss_score_floor,
+        }
+        try:
+            with SessionLocal() as session:
+                articles = select_real_review_articles(
+                    session,
+                    latest_articles=latest,
+                    created_from=parse_cli_datetime(args.created_from),
+                    created_to=parse_cli_datetime(args.created_to),
+                    fetch_run_id=args.fetch_run_id,
+                    languages=languages,
+                    max_articles=args.max_articles,
+                )
+                manifest = write_snapshot(
+                    session,
+                    output_dir=args.output_dir,
+                    articles=articles,
+                    selection=selection,
+                    near_miss_score_floor=args.near_miss_score_floor,
+                    near_misses_per_article=args.near_misses_per_article,
+                    force=args.force,
+                )
+        except RealReviewError as exc:
+            raise SystemExit(str(exc)) from exc
+        print("Real clustering review snapshot written:")
+        for name in sorted(SNAPSHOT_FILES):
+            print((args.output_dir / name).resolve())
+        print(
+            f"articles={manifest.article_count} "
+            f"clusters={manifest.cluster_count} "
+            f"sources={manifest.source_count} "
+            f"languages={manifest.language_counts}"
+        )
+    elif args.command == "compile-real-clustering-benchmark":
+        if args.snapshot_dir is None:
+            parser.error(
+                "compile-real-clustering-benchmark requires --snapshot-dir"
+            )
+        if args.output is None:
+            parser.error("compile-real-clustering-benchmark requires --output")
+        try:
+            manifest = compile_real_benchmark(args.snapshot_dir, args.output)
+        except RealReviewError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"Benchmark written to {args.output.resolve()}")
+        print((args.snapshot_dir / "benchmark_manifest.json").resolve())
+        print(
+            f"labeled={manifest['labeled_article_count']} "
+            f"stories={manifest['expected_story_count']}"
+        )
     elif args.command == "seed-all-candidates":
         with SessionLocal() as session:
             count = seed_all_candidates(session)
