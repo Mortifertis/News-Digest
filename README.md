@@ -119,7 +119,8 @@ uses logical hashed IDs, validates the complete snapshot manifest, and compiles
 independently of `labels.tsv` row order. Only safe HTTP/HTTPS source links are
 clickable, and near-miss diagnostics reuse captured production settings.
 The workflow compiles evaluator-compatible JSONL and evaluates the slice with
-`--case-scope global`.
+`--case-scope global`. Real-data review workflow verified end to end; first
+manual baseline pending.
 
 ## Operational source catalog
 
@@ -233,4 +234,4 @@ Benchmark выполняется в CI информационно и пока н
 - Добавить Alembic перед активным развитием схемы БД.
 - Подготовить PostgreSQL и Docker только после стабилизации локального
   прототипа.
-- Real-data annotation workflow available; first manual baseline pending.
+- Real-data review workflow verified end to end; first manual baseline pending.

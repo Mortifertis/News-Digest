@@ -65,9 +65,16 @@ near-miss evidence, hashes, and read-only TSV columns, excludes
 The required evaluation scope is global.
 
 Source, feed, and article IDs are logical hashes of stable natural fields, not
-database primary keys. Near-miss evidence uses the production clustering
-settings captured by the snapshot. Review HTML links only HTTP and HTTPS URLs
-with a hostname; all other URI forms are rendered as unavailable.
+database primary keys. An article uses its published time when available and
+falls back to its creation time, so RSS records without a published time still
+have stable, time-sensitive logical IDs. Near-miss evidence uses the production
+clustering settings captured by the snapshot. Review HTML links only absolute
+HTTP and HTTPS article URLs without credentials or control characters; all
+other URI forms are rendered as unavailable.
+
+The compiler resolves its output path before checking collisions. Aliases that
+use `.`, `..`, absolute paths, or symlinks therefore cannot overwrite any
+snapshot contract file.
 
 ## Step 6: evaluate production clustering on the private baseline
 
@@ -83,6 +90,10 @@ python -m app.cli evaluate-clustering \
 
 Create the first real baseline only after the reproducibility corrective commit
 that introduced these guarantees.
+
+Pre-pilot verification is complete. A file-backed SQLite integration test runs
+the real export, annotation, compilation, and global evaluation CLI entrypoints
+without network access. The first manually labeled baseline remains pending.
 
 - Label at least 100 articles completely; 150–300 is preferable.
 - Use a continuous time slice rather than cherry-picking suspicious clusters.
