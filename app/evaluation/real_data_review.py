@@ -183,8 +183,8 @@ def stable_review_article_id(article: Article) -> str:
         (
             stable_review_source_id(article),
             stable_review_feed_id(article),
-            article.external_id or article.canonical_url,
-            isoformat_utc(article.published_at) or "",
+            article.external_id or article.canonical_url or article.text_hash,
+            isoformat_utc(article_event_time(article)) or "",
         )
     )
     return f"real-{hashlib.sha256(payload.encode()).hexdigest()[:16]}"
@@ -415,8 +415,16 @@ def build_real_review_near_misses(
                     concept_score_floor=paraphrase_concept_score_floor,
                     window_hours=paraphrase_window_hours,
                 )
-            same_url = left.canonical_url == right.canonical_url
-            same_hash = left.text_hash == right.text_hash
+            same_url = bool(
+                left.canonical_url
+                and right.canonical_url
+                and left.canonical_url == right.canonical_url
+            )
+            same_hash = bool(
+                left.text_hash
+                and right.text_hash
+                and left.text_hash == right.text_hash
+            )
             reasons = []
             if within_fuzzy and same_url:
                 reasons.append("same_canonical_url")
@@ -842,14 +850,43 @@ document.querySelectorAll('.prediction,#predictions').forEach(
 
 
 def safe_external_article_url(value: str) -> str | None:
+    has_control = any(
+        ord(character) < 32 or ord(character) == 127 for character in value
+    )
+    if has_control:
+        return None
     try:
         parsed = urlsplit(value)
         hostname = parsed.hostname
+        port = parsed.port
     except ValueError:
         return None
-    if parsed.scheme.lower() not in {"http", "https"} or not hostname:
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path in {"", "/"}
+    ):
         return None
+    del port
     return value
+
+
+def validate_real_benchmark_output_path(
+    snapshot_dir: Path,
+    output: Path,
+) -> Path:
+    """Resolve an output path and protect every snapshot contract file."""
+    resolved_snapshot = snapshot_dir.resolve()
+    resolved_output = output.resolve(strict=False)
+    protected_paths = {
+        (resolved_snapshot / filename).resolve(strict=False)
+        for filename in SNAPSHOT_FILES
+    }
+    if resolved_output in protected_paths:
+        raise RealReviewError("output collides with snapshot contract file")
+    return resolved_output
 
 
 def load_and_validate_real_review_labels(
@@ -943,15 +980,7 @@ def compile_real_benchmark(
 ) -> dict[str, object]:
     manifest_path = snapshot_dir / "manifest.json"
     manifest = load_and_validate_real_review_manifest(snapshot_dir)
-    protected = SNAPSHOT_FILES | {"benchmark_manifest.json"}
-    try:
-        output.relative_to(snapshot_dir)
-        if output.name in protected:
-            raise RealReviewError(
-                "output collides with snapshot contract file"
-            )
-    except ValueError:
-        pass
+    output = validate_real_benchmark_output_path(snapshot_dir, output)
     articles_path = snapshot_dir / "articles.jsonl"
     articles = load_snapshot_articles(articles_path)
     labels = load_and_validate_real_review_labels(

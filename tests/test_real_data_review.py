@@ -15,10 +15,13 @@ from app.db.models import (
 from app.evaluation.real_data_review import (
     RealReviewError,
     ReviewStatus,
+    build_real_review_near_misses,
     load_and_validate_real_review_labels,
     make_review_articles,
+    safe_external_article_url,
     select_real_review_articles,
     stable_review_article_id,
+    validate_real_benchmark_output_path,
 )
 from app.services.normalizer import normalize_article_fields
 
@@ -94,6 +97,124 @@ def test_stable_review_article_id_is_deterministic() -> None:
         assert stable_review_article_id(article) == stable_review_article_id(
             article
         )
+
+
+def test_stable_review_article_id_uses_created_at_fallback() -> None:
+    with _session() as session:
+        article = _article(session, "created-time")
+        article.published_at = None
+        article.external_id = None
+        article.canonical_url = ""
+        article.created_at = datetime(2026, 1, 2, 10, tzinfo=UTC)
+        original = stable_review_article_id(article)
+
+        article.created_at = datetime(2026, 1, 2, 11, tzinfo=UTC)
+
+        assert stable_review_article_id(article) != original
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "javascript:alert(1)",
+        "data:text/html,danger",
+        "file:///etc/passwd",
+        "ftp://example.com/story",
+        "/relative/story",
+        "https://example.com/",
+        "https://user:password@example.com/story",
+        "https://example.com/story\nmalicious",
+        "https://example.com:invalid/story",
+    ),
+)
+def test_safe_external_article_url_rejects_unsafe_values(value: str) -> None:
+    assert safe_external_article_url(value) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "https://example.com/story",
+        "http://news.example.org/a?x=1",
+    ),
+)
+def test_safe_external_article_url_accepts_article_links(value: str) -> None:
+    assert safe_external_article_url(value) == value
+
+
+def test_output_path_validation_resolves_aliases(tmp_path) -> None:
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+
+    with pytest.raises(RealReviewError, match="collides"):
+        validate_real_benchmark_output_path(
+            snapshot,
+            snapshot / "subdir" / ".." / "articles.jsonl",
+        )
+    with pytest.raises(RealReviewError, match="collides"):
+        validate_real_benchmark_output_path(
+            snapshot,
+            snapshot / "." / "manifest.json",
+        )
+
+    expected = (snapshot / "results" / "baseline.jsonl").resolve()
+    assert validate_real_benchmark_output_path(
+        snapshot, snapshot / "results" / "baseline.jsonl"
+    ) == expected
+
+
+def test_output_path_validation_resolves_symlink(tmp_path) -> None:
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    labels = snapshot / "labels.tsv"
+    labels.touch()
+    link = tmp_path / "labels-link"
+    try:
+        link.symlink_to(labels)
+    except (NotImplementedError, OSError) as error:
+        pytest.skip(f"symlinks are not supported: {error}")
+
+    with pytest.raises(RealReviewError, match="collides"):
+        validate_real_benchmark_output_path(snapshot, link)
+
+
+def test_empty_url_and_hash_do_not_select_near_miss() -> None:
+    with _session() as session:
+        left = _article(session, "empty-left")
+        right = _article(session, "empty-right")
+        left.canonical_url = right.canonical_url = ""
+        left.text_hash = right.text_hash = ""
+        left.title = left.normalized_title = "alpha"
+        right.title = right.normalized_title = "omega"
+        left.summary = right.summary = ""
+        left.normalized_summary = right.normalized_summary = ""
+        left.cluster_memberships = [
+            session.scalar(
+                select(ClusterArticle).where(
+                    ClusterArticle.article_id == left.id
+                )
+            )
+        ]
+        right.cluster_memberships = [
+            session.scalar(
+                select(ClusterArticle).where(
+                    ClusterArticle.article_id == right.id
+                )
+            )
+        ]
+
+        pairs = build_real_review_near_misses(
+            (left, right),
+            fuzzy_window_hours=24,
+            paraphrase_window_hours=12,
+            min_text_length_for_fuzzy=100,
+            paraphrase_anchor_score_floor=100,
+            paraphrase_concept_score_floor=100,
+            score_floor=101,
+            per_article_limit=3,
+        )
+
+        assert pairs == ()
 
 
 def test_select_real_review_articles_filters_languages() -> None:
