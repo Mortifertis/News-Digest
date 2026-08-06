@@ -4,13 +4,16 @@ import csv
 import hashlib
 import html
 import json
+import os
+import re
 import subprocess
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -42,6 +45,7 @@ SNAPSHOT_FILES = frozenset(
         "labels.tsv",
         "near_misses.jsonl",
         "review.html",
+        "benchmark_manifest.json",
     }
 )
 LABEL_HEADER = (
@@ -61,6 +65,7 @@ SETTING_KEYS = (
     ("short_text_candidate_window_hours", 24),
     ("short_text_title_similarity_threshold", 95),
     ("fuzzy_candidate_window_hours", 24),
+    ("min_text_length_for_fuzzy", 100),
     ("fuzzy_threshold_default", 82),
     ("fuzzy_threshold_en", 82),
     ("fuzzy_threshold_fr", 82),
@@ -86,6 +91,8 @@ class ReviewStatus(StrEnum):
 class RealReviewArticle:
     review_article_id: str
     database_article_id: int
+    database_source_id: int
+    database_feed_id: int
     language: str
     source_id: str
     source_name: str
@@ -118,6 +125,11 @@ class RealReviewNearMiss:
     paraphrase_shared_domains: tuple[str, ...]
     paraphrase_shared_events: tuple[str, ...]
     paraphrase_acceptance_mode: str | None
+    within_fuzzy_window: bool
+    within_paraphrase_window: bool
+    same_canonical_url: bool
+    same_text_hash: bool
+    selection_reasons: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -169,13 +181,48 @@ def parse_cli_datetime(value: str | None) -> datetime | None:
 def stable_review_article_id(article: Article) -> str:
     payload = "\0".join(
         (
-            str(article.source_id),
-            str(article.feed_id),
+            stable_review_source_id(article),
+            stable_review_feed_id(article),
             article.external_id or article.canonical_url,
             isoformat_utc(article.published_at) or "",
         )
     )
     return f"real-{hashlib.sha256(payload.encode()).hexdigest()[:16]}"
+
+
+def _logical_id(prefix: str, values: Iterable[str]) -> str:
+    digest = hashlib.sha256("\0".join(values).encode()).hexdigest()[:16]
+    return f"{prefix}-{digest}"
+
+
+def stable_review_source_id(article: Article) -> str:
+    source = article.source
+    return _logical_id(
+        "source", (source.name, source.homepage_url, source.language)
+    )
+
+
+def stable_review_feed_id(article: Article) -> str:
+    feed = article.feed
+    return _logical_id(
+        "feed",
+        (
+            stable_review_source_id(article),
+            feed.feed_url or "",
+            feed.title,
+            feed.language,
+        ),
+    )
+
+
+def canonical_review_article_order(
+    articles: Iterable[RealReviewArticle],
+) -> tuple[RealReviewArticle, ...]:
+    return tuple(
+        sorted(articles, key=lambda item: (
+            item.published_at, item.review_article_id
+        ))
+    )
 
 
 def _validate_modes(latest_articles, created_from, created_to, fetch_run_id):
@@ -204,6 +251,16 @@ def select_real_review_articles(
 ) -> tuple[Article, ...]:
     if max_articles > MAX_REVIEW_ARTICLES or max_articles < 1:
         raise RealReviewError("max_articles must be between 1 and 500")
+    if latest_articles is not None and latest_articles < 1:
+        raise RealReviewError("latest_articles must be at least 1")
+    if latest_articles is not None and latest_articles > max_articles:
+        raise RealReviewError("latest_articles must not exceed max_articles")
+    if (
+        created_from is not None
+        and created_to is not None
+        and _dt(created_to) < _dt(created_from)
+    ):
+        raise RealReviewError("created_to must not precede created_from")
     _validate_modes(latest_articles, created_from, created_to, fetch_run_id)
     if not languages or any(not item.strip() for item in languages):
         raise RealReviewError("languages must not be empty")
@@ -220,7 +277,7 @@ def select_real_review_articles(
         .options(joinedload(Article.source), joinedload(Article.feed))
         .where(Article.language.in_(languages))
     )
-    limit = min(latest_articles or max_articles, max_articles)
+    limit = latest_articles or max_articles
     if fetch_run_id is not None:
         run = session.get(FetchRun, fetch_run_id)
         if run is None or run.finished_at is None:
@@ -285,10 +342,12 @@ def make_review_articles(
             RealReviewArticle(
                 review_id,
                 article.id,
+                article.source_id,
+                article.feed_id,
                 article.language,
-                str(article.source_id),
+                stable_review_source_id(article),
                 article.source.name,
-                str(article.feed_id),
+                stable_review_feed_id(article),
                 article.feed.title,
                 article.title,
                 article.summary,
@@ -300,13 +359,17 @@ def make_review_articles(
                 float(membership.similarity_score),
             )
         )
-    return tuple(result)
+    return canonical_review_article_order(result)
 
 
 def build_real_review_near_misses(
     articles: tuple[Article, ...],
     *,
     fuzzy_window_hours: int,
+    paraphrase_window_hours: int,
+    min_text_length_for_fuzzy: int,
+    paraphrase_anchor_score_floor: int,
+    paraphrase_concept_score_floor: int,
     score_floor: float,
     per_article_limit: int,
 ) -> tuple[RealReviewNearMiss, ...]:
@@ -314,11 +377,12 @@ def build_real_review_near_misses(
         article.id: stable_review_article_id(article) for article in articles
     }
     pairs = []
-    for left in articles:
+    ordered = sorted(articles, key=stable_review_article_id)
+    for left_index, left in enumerate(ordered):
         left_cluster = _article_cluster_id(left)
         left_time = article_event_time(left)
-        for right in articles:
-            if left.id >= right.id or left.language != right.language:
+        for right in ordered[left_index + 1 :]:
+            if left.language != right.language:
                 continue
             right_cluster = _article_cluster_id(right)
             if left_cluster == right_cluster:
@@ -326,7 +390,7 @@ def build_real_review_near_misses(
             delta = abs(
                 (left_time - article_event_time(right)).total_seconds() / 3600
             )
-            if delta > fuzzy_window_hours:
+            if delta > max(fuzzy_window_hours, paraphrase_window_hours):
                 continue
             score = score_article_pair(left, right)
             anchors = shared_content_anchors(left, right)
@@ -340,16 +404,31 @@ def build_real_review_near_misses(
                 final_score=score.final_score,
                 time_delta_hours=delta,
             )
-            acceptance = evaluate_paraphrase_acceptance(comparison)
+            within_fuzzy = delta <= fuzzy_window_hours
+            within_paraphrase = delta <= paraphrase_window_hours
+            acceptance = None
+            if within_paraphrase:
+                acceptance = evaluate_paraphrase_acceptance(
+                    comparison,
+                    min_text_length_for_fuzzy=min_text_length_for_fuzzy,
+                    anchor_score_floor=paraphrase_anchor_score_floor,
+                    concept_score_floor=paraphrase_concept_score_floor,
+                    window_hours=paraphrase_window_hours,
+                )
             same_url = left.canonical_url == right.canonical_url
             same_hash = left.text_hash == right.text_hash
-            if not (
-                same_url
-                or same_hash
-                or score.final_score >= score_floor
-                or len(anchors) >= 3
-                or acceptance is not None
-            ):
+            reasons = []
+            if within_fuzzy and same_url:
+                reasons.append("same_canonical_url")
+            if within_fuzzy and same_hash:
+                reasons.append("same_text_hash")
+            if acceptance is not None:
+                reasons.append("paraphrase_acceptance")
+            if within_fuzzy and score.final_score >= score_floor:
+                reasons.append("fuzzy_score")
+            if within_fuzzy and len(anchors) >= 3:
+                reasons.append("shared_anchors")
+            if not reasons:
                 continue
             pair_id = (
                 "near-"
@@ -392,6 +471,11 @@ def build_real_review_near_misses(
                         comparison.shared_domains,
                         comparison.shared_events,
                         acceptance.mode.value if acceptance else None,
+                        within_fuzzy,
+                        within_paraphrase,
+                        same_url,
+                        same_hash,
+                        tuple(reasons),
                     ),
                 )
             )
@@ -435,12 +519,146 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def calculate_snapshot_id(
+    *,
+    selection: Mapping[str, object],
+    article_ids: Iterable[str],
+    articles_sha256: str,
+    clustering_settings: Mapping[str, int],
+) -> str:
+    payload = json.dumps(
+        {
+            "selection": selection,
+            "article_ids": list(article_ids),
+            "articles_sha256": articles_sha256,
+            "clustering_settings": clustering_settings,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return f"real-{sha256_bytes(payload)[:16]}"
+
+
 def load_snapshot_articles(path: Path) -> tuple[RealReviewArticle, ...]:
-    return tuple(
-        RealReviewArticle(**json.loads(line))
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+    try:
+        result = tuple(
+            RealReviewArticle(**json.loads(line))
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
+        raise RealReviewError("invalid articles.jsonl") from error
+    if result != canonical_review_article_order(result):
+        raise RealReviewError("articles.jsonl is not in canonical order")
+    review_ids = [item.review_article_id for item in result]
+    database_ids = [item.database_article_id for item in result]
+    if len(review_ids) != len(set(review_ids)):
+        raise RealReviewError("duplicate review_article_id")
+    if len(database_ids) != len(set(database_ids)):
+        raise RealReviewError("duplicate database_article_id")
+    patterns = (("review", r"real-[0-9a-f]{16}", review_ids),
+                ("source", r"source-[0-9a-f]{16}",
+                 [item.source_id for item in result]),
+                ("feed", r"feed-[0-9a-f]{16}",
+                 [item.feed_id for item in result]))
+    for name, pattern, values in patterns:
+        if any(re.fullmatch(pattern, value) is None for value in values):
+            raise RealReviewError(f"invalid {name} ID")
+    return result
+
+
+def _load_near_misses(
+    path: Path, articles: tuple[RealReviewArticle, ...]
+) -> tuple[RealReviewNearMiss, ...]:
+    try:
+        rows = tuple(
+            RealReviewNearMiss(**json.loads(line))
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+    except (OSError, TypeError, ValueError) as error:
+        raise RealReviewError("invalid near_misses.jsonl") from error
+    by_id = {item.review_article_id: item for item in articles}
+    pair_ids: set[str] = set()
+    directions: set[frozenset[str]] = set()
+    allowed = {
+        "same_canonical_url", "same_text_hash", "fuzzy_score",
+        "shared_anchors", "paraphrase_acceptance",
+    }
+    for row in rows:
+        pair = frozenset((row.left_article_id, row.right_article_id))
+        if re.fullmatch(r"near-[0-9a-f]{16}", row.pair_id) is None:
+            raise RealReviewError("invalid near-miss pair_id")
+        if row.pair_id in pair_ids or pair in directions:
+            raise RealReviewError("duplicate near-miss pair")
+        if len(pair) != 2 or not pair.issubset(by_id):
+            raise RealReviewError("invalid near-miss articles")
+        left, right = by_id[row.left_article_id], by_id[row.right_article_id]
+        if left.predicted_cluster_id == right.predicted_cluster_id:
+            raise RealReviewError("near-miss articles share a cluster")
+        if left.language != right.language:
+            raise RealReviewError("near-miss article languages differ")
+        if not row.selection_reasons or not set(
+            row.selection_reasons
+        ).issubset(allowed):
+            raise RealReviewError("invalid near-miss selection_reasons")
+        pair_ids.add(row.pair_id)
+        directions.add(pair)
+    return rows
+
+
+def load_and_validate_real_review_manifest(
+    snapshot_dir: Path,
+) -> RealReviewManifest:
+    manifest_path = snapshot_dir / "manifest.json"
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise TypeError
+        manifest = RealReviewManifest(**raw)
+    except (OSError, TypeError, ValueError) as error:
+        raise RealReviewError("invalid manifest.json") from error
+    if manifest.schema_version != SNAPSHOT_SCHEMA_VERSION:
+        raise RealReviewError("unsupported snapshot schema version")
+    if not isinstance(manifest.selection, dict):
+        raise RealReviewError("manifest selection must be an object")
+    required_settings = {key for key, _ in SETTING_KEYS}
+    if set(manifest.clustering_settings) != required_settings:
+        raise RealReviewError("manifest clustering settings mismatch")
+    articles_path = snapshot_dir / "articles.jsonl"
+    near_path = snapshot_dir / "near_misses.jsonl"
+    articles_data = articles_path.read_bytes()
+    near_data = near_path.read_bytes()
+    if sha256_bytes(articles_data) != manifest.articles_sha256:
+        raise RealReviewError("articles.jsonl hash mismatch")
+    if sha256_bytes(near_data) != manifest.near_misses_sha256:
+        raise RealReviewError("near_misses.jsonl hash mismatch")
+    articles = load_snapshot_articles(articles_path)
+    _load_near_misses(near_path, articles)
+    times = [item.published_at for item in articles]
+    expected = {
+        "article_count": len(articles),
+        "cluster_count": len({a.predicted_cluster_id for a in articles}),
+        "source_count": len({a.source_id for a in articles}),
+        "language_counts": dict(sorted(Counter(
+            a.language for a in articles
+        ).items())),
+        "earliest_article_at": min(times) if times else None,
+        "latest_article_at": max(times) if times else None,
+    }
+    for field, value in expected.items():
+        if getattr(manifest, field) != value:
+            raise RealReviewError(f"manifest {field} mismatch")
+    snapshot_id = calculate_snapshot_id(
+        selection=manifest.selection,
+        article_ids=(a.review_article_id for a in articles),
+        articles_sha256=manifest.articles_sha256,
+        clustering_settings=manifest.clustering_settings,
     )
+    if snapshot_id != manifest.snapshot_id:
+        raise RealReviewError("snapshot ID mismatch")
+    return manifest
 
 
 def write_snapshot(
@@ -472,6 +690,16 @@ def write_snapshot(
     near_misses = build_real_review_near_misses(
         articles,
         fuzzy_window_hours=settings["fuzzy_candidate_window_hours"],
+        paraphrase_window_hours=settings[
+            "paraphrase_candidate_window_hours"
+        ],
+        min_text_length_for_fuzzy=settings["min_text_length_for_fuzzy"],
+        paraphrase_anchor_score_floor=settings[
+            "paraphrase_anchor_score_floor"
+        ],
+        paraphrase_concept_score_floor=settings[
+            "paraphrase_concept_score_floor"
+        ],
         score_floor=near_miss_score_floor,
         per_article_limit=near_misses_per_article,
     )
@@ -483,21 +711,15 @@ def write_snapshot(
     _write_review_html(
         output_dir / "review.html", review_articles, near_misses
     )
-    snapshot_payload = json.dumps(
-        {
-            "selection": selection,
-            "article_ids": sorted(
-                a.review_article_id for a in review_articles
-            ),
-            "articles_sha256": sha256_bytes(articles_data),
-            "clustering_settings": settings,
-        },
-        sort_keys=True,
-    ).encode()
     times = [a.published_at for a in review_articles]
     manifest = RealReviewManifest(
         SNAPSHOT_SCHEMA_VERSION,
-        "real-" + sha256_bytes(snapshot_payload)[:16],
+        calculate_snapshot_id(
+            selection=selection,
+            article_ids=(a.review_article_id for a in review_articles),
+            articles_sha256=sha256_bytes(articles_data),
+            clustering_settings=settings,
+        ),
         isoformat_utc(now()) or "",
         _code_revision(),
         selection,
@@ -566,13 +788,23 @@ def _write_review_html(
             + html.escape(article.source_name)
             + f" · {article.published_at}</p>"
         )
+        safe_url = safe_external_article_url(article.canonical_url)
+        if safe_url is None:
+            link = (
+                '<span class="invalid-url">Source URL unavailable</span>'
+            )
+        else:
+            link = (
+                f'<a href="{html.escape(safe_url, quote=True)}" '
+                'target="_blank" rel="noopener noreferrer">'
+                "Open source</a>"
+            )
         rows.append(
             f"<article><h2>{html.escape(article.title)}</h2>"
             f"<p>{html.escape(article.summary)}</p>"
             + source_line
-            + f"<a href='{html.escape(article.canonical_url)}' "
-            "rel='noopener noreferrer'>Open source</a>"
-            f"<div class='prediction hidden'>cluster "
+            + link
+            + f"<div class='prediction hidden'>cluster "
             f"{article.predicted_cluster_id}; "
             f"{html.escape(article.match_type)}; "
             f"{article.similarity_score:.1f}</div></article>"
@@ -609,6 +841,17 @@ document.querySelectorAll('.prediction,#predictions').forEach(
     path.write_text(document, encoding="utf-8")
 
 
+def safe_external_article_url(value: str) -> str | None:
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not hostname:
+        return None
+    return value
+
+
 def load_and_validate_real_review_labels(
     snapshot_articles: tuple[RealReviewArticle, ...],
     labels_path: Path,
@@ -640,16 +883,25 @@ def load_and_validate_real_review_labels(
                 raise RealReviewError(
                     f"read-only columns changed: {article_id}"
                 )
-            status = ReviewStatus(row["review_status"])
+            try:
+                status = ReviewStatus(row["review_status"])
+            except ValueError as error:
+                raise RealReviewError(
+                    f"invalid review_status for {article_id}: "
+                    f"{row['review_status']}"
+                ) from error
             story_id = row["expected_story_id"].strip()
+            raw_story_id = row["expected_story_id"]
             if status is ReviewStatus.LABELED and not story_id:
                 raise RealReviewError("labeled rows require expected_story_id")
             if status is not ReviewStatus.LABELED and story_id:
                 raise RealReviewError(
                     "only labeled rows may set expected_story_id"
                 )
-            if "\t" in story_id or "\n" in story_id:
+            if any(char in raw_story_id for char in "\t\r\n"):
                 raise RealReviewError("invalid expected_story_id")
+            if len(story_id) > 200:
+                raise RealReviewError("expected_story_id is too long")
             counts[status.value] += 1
             labels.append(
                 RealReviewLabel(
@@ -673,27 +925,44 @@ def load_and_validate_real_review_labels(
     return tuple(labels)
 
 
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def compile_real_benchmark(
-    snapshot_dir: Path, output: Path
+    snapshot_dir: Path,
+    output: Path,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, object]:
     manifest_path = snapshot_dir / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = load_and_validate_real_review_manifest(snapshot_dir)
+    protected = SNAPSHOT_FILES | {"benchmark_manifest.json"}
+    try:
+        output.relative_to(snapshot_dir)
+        if output.name in protected:
+            raise RealReviewError(
+                "output collides with snapshot contract file"
+            )
+    except ValueError:
+        pass
     articles_path = snapshot_dir / "articles.jsonl"
-    near_path = snapshot_dir / "near_misses.jsonl"
-    if sha256_bytes(articles_path.read_bytes()) != manifest["articles_sha256"]:
-        raise RealReviewError("articles.jsonl hash mismatch")
-    if sha256_bytes(near_path.read_bytes()) != manifest["near_misses_sha256"]:
-        raise RealReviewError("near_misses.jsonl hash mismatch")
     articles = load_snapshot_articles(articles_path)
     labels = load_and_validate_real_review_labels(
         articles, snapshot_dir / "labels.tsv"
     )
-    by_article = {a.review_article_id: a for a in articles}
+    labels_by_id = {label.article_id: label for label in labels}
     records = []
-    for label in labels:
+    for article in articles:
+        label = labels_by_id[article.review_article_id]
         if label.review_status is not ReviewStatus.LABELED:
             continue
-        article = by_article[label.article_id]
         records.append(
             {
                 "article_id": article.review_article_id,
@@ -712,8 +981,7 @@ def compile_real_benchmark(
         json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n"
         for r in records
     ).encode()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(data)
+    _atomic_write(output, data)
     excluded = sum(
         1 for label in labels if label.review_status is ReviewStatus.EXCLUDE
     )
@@ -721,13 +989,25 @@ def compile_real_benchmark(
         1 for label in labels if label.review_status is ReviewStatus.UNSURE
     )
     bench_manifest = {
-        "snapshot_id": manifest["snapshot_id"],
+        "snapshot_id": manifest.snapshot_id,
         "snapshot_manifest_sha256": sha256_bytes(manifest_path.read_bytes()),
         "labels_sha256": sha256_bytes(
             (snapshot_dir / "labels.tsv").read_bytes()
         ),
+        "labels_semantic_sha256": sha256_bytes(json.dumps(
+            [
+                [label.article_id, label.review_status.value,
+                 label.expected_story_id, label.notes]
+                for label in (
+                    labels_by_id[item.review_article_id]
+                    for item in articles
+                )
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()),
         "benchmark_sha256": sha256_bytes(data),
-        "compiled_at": isoformat_utc(datetime.now(UTC)),
+        "compiled_at": isoformat_utc(now()),
         "labeled_article_count": len(records),
         "excluded_article_count": excluded,
         "unsure_article_count": unsure,
@@ -742,11 +1022,11 @@ def compile_real_benchmark(
             "Do not commit article content without explicit review."
         ),
     }
-    (snapshot_dir / "benchmark_manifest.json").write_text(
+    manifest_data = (
         json.dumps(
             bench_manifest, ensure_ascii=False, indent=2, sort_keys=True
         )
-        + "\n",
-        encoding="utf-8",
-    )
+        + "\n"
+    ).encode()
+    _atomic_write(snapshot_dir / "benchmark_manifest.json", manifest_data)
     return bench_manifest

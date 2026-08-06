@@ -115,7 +115,10 @@ real-world clustering accuracy on live RSS headlines and summaries. A private
 real-data annotation workflow is available in
 `docs/real_data_clustering_review.md`. It exports local SQLite articles into
 ignored `local/real_reviews/` batches, supports blind-first manual labeling,
-compiles evaluator-compatible JSONL, and evaluates the slice with
+uses logical hashed IDs, validates the complete snapshot manifest, and compiles
+independently of `labels.tsv` row order. Only safe HTTP/HTTPS source links are
+clickable, and near-miss diagnostics reuse captured production settings.
+The workflow compiles evaluator-compatible JSONL and evaluates the slice with
 `--case-scope global`.
 
 ## Operational source catalog

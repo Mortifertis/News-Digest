@@ -48,6 +48,8 @@ labels.tsv
 Rule: one real-world story equals one `expected_story_id`. Do not copy or derive
 manual labels automatically from production cluster IDs. Keep `expected_story_id`
 empty for `pending`, `unsure`, and `exclude` rows. `pending` blocks compilation.
+Rows may be sorted in any order: compilation follows canonical `articles.jsonl`
+order. Rows must never be added or removed.
 
 ## Step 5: compile a private evaluator dataset
 
@@ -57,9 +59,15 @@ python -m app.cli compile-real-clustering-benchmark \
   --output local/real_reviews/batch-001/real_benchmark.jsonl
 ```
 
-The compiler validates snapshot hashes and read-only TSV columns, excludes
+The compiler validates the complete manifest, snapshot ID, canonical order,
+near-miss evidence, hashes, and read-only TSV columns, excludes
 `unsure` and `exclude`, and writes evaluator-compatible JSONL without `case_id`.
 The required evaluation scope is global.
+
+Source, feed, and article IDs are logical hashes of stable natural fields, not
+database primary keys. Near-miss evidence uses the production clustering
+settings captured by the snapshot. Review HTML links only HTTP and HTTPS URLs
+with a hostname; all other URI forms are rendered as unavailable.
 
 ## Step 6: evaluate production clustering on the private baseline
 
@@ -72,6 +80,9 @@ python -m app.cli evaluate-clustering \
 ```
 
 ## Annotation protocol for the first baseline
+
+Create the first real baseline only after the reproducibility corrective commit
+that introduced these guarantees.
 
 - Label at least 100 articles completely; 150–300 is preferable.
 - Use a continuous time slice rather than cherry-picking suspicious clusters.
