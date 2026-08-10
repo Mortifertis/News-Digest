@@ -5,6 +5,7 @@ import sys
 import pytest
 
 from app import cli
+from app.db.models import FetchRun
 
 
 @pytest.mark.parametrize(
@@ -47,6 +48,52 @@ def test_cluster_command_runs_clustering_once(monkeypatch, capsys) -> None:
 
     assert calls == 1
     assert capsys.readouterr().out == "Clustered 7 articles.\n"
+
+
+@pytest.mark.parametrize(
+    "auto_cluster",
+    [True, False],
+)
+def test_refetch_clusters_once(monkeypatch, auto_cluster) -> None:
+    calls = []
+
+    def fake_run_fetch() -> None:
+        calls.append("fetch")
+        if auto_cluster:
+            calls.append("cluster")
+
+    monkeypatch.setattr(
+        cli, "auto_cluster_after_fetch_enabled", lambda: auto_cluster
+    )
+    monkeypatch.setattr(cli, "run_fetch", fake_run_fetch)
+    monkeypatch.setattr(
+        cli, "run_cluster", lambda: calls.append("cluster") or 3
+    )
+    monkeypatch.setattr(cli, "run_stats", lambda: calls.append("stats"))
+
+    cli.run_refetch()
+
+    assert calls == ["fetch", "cluster", "stats"]
+
+
+def test_no_enabled_feeds_summary_has_actionable_hint(capsys) -> None:
+    run = FetchRun(
+        id=1,
+        status="no_enabled_feeds",
+        total_feeds=0,
+        successful_feeds=0,
+        failed_feeds=0,
+        total_new_articles=0,
+        total_skipped_articles=0,
+        total_entries=0,
+    )
+
+    cli.print_run_summary(run)
+
+    output = capsys.readouterr().out
+    assert "No enabled feeds" in output
+    assert "/sources" in output
+    assert 'python -m app.cli enable-feed "<feed title>"' in output
 
 
 def test_evaluate_clustering_command(monkeypatch, capsys, tmp_path) -> None:

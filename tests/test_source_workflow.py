@@ -94,6 +94,8 @@ def test_seed_all_candidates_inserts_disabled_feeds():
         feeds = session.scalars(select(FeedSubscription)).all()
         assert feeds
         assert all(not feed.is_enabled for feed in feeds)
+        run = fetch_enabled_feeds(session)
+        assert run.status == "no_enabled_feeds"
 
 
 def test_enable_disable_feed_changes_is_enabled():

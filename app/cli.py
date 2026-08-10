@@ -40,7 +40,11 @@ from app.services.rss_fetcher import (
     test_feed_by_id,
 )
 from app.services.seed_sources import seed, seed_all_candidates
-from app.services.settings_service import get_int_setting, set_setting
+from app.services.settings_service import (
+    get_bool_setting,
+    get_int_setting,
+    set_setting,
+)
 from app.services.source_candidates import (
     cleanup_placeholder_sources,
     discover_feed_urls,
@@ -113,6 +117,9 @@ def print_run_summary(run: FetchRun) -> None:
     print(f"New articles: {run.total_new_articles}")
     print(f"Skipped existing: {run.total_skipped_articles}")
     print(f"Total entries parsed: {run.total_entries}")
+    if run.status == "no_enabled_feeds":
+        print("\nNo enabled feeds. Enable feeds on /sources or with:")
+        print('python -m app.cli enable-feed "<feed title>"')
     failed = [item for item in run.feed_results if item.status == "failed"]
     if failed:
         print("\nFailed feeds:")
@@ -154,6 +161,21 @@ def run_cluster() -> int:
 def run_stats() -> None:
     with SessionLocal() as session:
         print_stats(collect_stats(session))
+
+
+def auto_cluster_after_fetch_enabled() -> bool:
+    with SessionLocal() as session:
+        return get_bool_setting(
+            session, "auto_cluster_after_fetch", True
+        )
+
+
+def run_refetch() -> None:
+    auto_cluster = auto_cluster_after_fetch_enabled()
+    run_fetch()
+    if not auto_cluster:
+        print(f"Clustered {run_cluster()} articles.")
+    run_stats()
 
 
 def run_demo_scores() -> None:
@@ -271,9 +293,7 @@ def main() -> None:
             reset_article_data(session)
         print("Deleted articles, story_clusters, and cluster_articles.")
     elif args.command == "refetch":
-        run_fetch()
-        print(f"Clustered {run_cluster()} articles.")
-        run_stats()
+        run_refetch()
     elif args.command == "load-demo":
         with SessionLocal() as session:
             count = load_demo_articles(session, reset=not args.no_reset)
