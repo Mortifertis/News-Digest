@@ -50,22 +50,64 @@ def test_cluster_command_runs_clustering_once(monkeypatch, capsys) -> None:
     assert capsys.readouterr().out == "Clustered 7 articles.\n"
 
 
-@pytest.mark.parametrize(
-    "auto_cluster",
-    [True, False],
-)
-def test_refetch_clusters_once(monkeypatch, auto_cluster) -> None:
+def test_refetch_uses_fetch_clustering_when_new_articles_exist(
+    monkeypatch,
+) -> None:
     calls = []
 
-    def fake_run_fetch() -> None:
+    def fake_run_fetch() -> int:
         calls.append("fetch")
-        if auto_cluster:
-            calls.append("cluster")
+        return 2
 
     monkeypatch.setattr(
-        cli, "auto_cluster_after_fetch_enabled", lambda: auto_cluster
+        cli, "auto_cluster_after_fetch_enabled", lambda: True
     )
     monkeypatch.setattr(cli, "run_fetch", fake_run_fetch)
+    monkeypatch.setattr(
+        cli, "run_cluster", lambda: calls.append("cluster") or 3
+    )
+    monkeypatch.setattr(cli, "run_stats", lambda: calls.append("stats"))
+
+    cli.run_refetch()
+
+    assert calls == ["fetch", "stats"]
+
+
+def test_refetch_clusters_when_fetch_finds_no_new_articles(
+    monkeypatch,
+) -> None:
+    calls = []
+
+    monkeypatch.setattr(
+        cli, "auto_cluster_after_fetch_enabled", lambda: True
+    )
+    monkeypatch.setattr(
+        cli, "run_fetch", lambda: calls.append("fetch") or 0
+    )
+    monkeypatch.setattr(
+        cli, "run_cluster", lambda: calls.append("cluster") or 3
+    )
+    monkeypatch.setattr(cli, "run_stats", lambda: calls.append("stats"))
+
+    cli.run_refetch()
+
+    assert calls == ["fetch", "cluster", "stats"]
+
+
+@pytest.mark.parametrize("new_articles", [0, 2])
+def test_refetch_clusters_when_auto_clustering_is_disabled(
+    monkeypatch, new_articles
+) -> None:
+    calls = []
+
+    monkeypatch.setattr(
+        cli, "auto_cluster_after_fetch_enabled", lambda: False
+    )
+    monkeypatch.setattr(
+        cli,
+        "run_fetch",
+        lambda: calls.append("fetch") or new_articles,
+    )
     monkeypatch.setattr(
         cli, "run_cluster", lambda: calls.append("cluster") or 3
     )
