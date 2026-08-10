@@ -155,6 +155,30 @@ before cleanup.
 ```bash
 python -m app.db.init_db
 python -m app.cli seed-all-candidates
+```
+
+Все добавленные operational feeds намеренно остаются выключенными по
+умолчанию. Перед первым fetch явно выберите небольшой набор источников:
+
+- откройте `/sources` и включите нужные ленты; или
+- включите конкретные ленты по их названиям:
+
+```bash
+python -m app.cli enable-feed "<feed title>"
+```
+
+После выбора источников запустите:
+
+```bash
+python -m app.cli fetch
+python -m app.cli stats
+```
+
+При стандартном `auto_cluster_after_fetch=true` команда `fetch` сама запускает
+clustering, поэтому отдельная команда `cluster` не нужна. Если в `/settings`
+установлено `auto_cluster_after_fetch=false`, выполните clustering явно:
+
+```bash
 python -m app.cli fetch
 python -m app.cli cluster
 python -m app.cli stats
@@ -167,8 +191,8 @@ python -m app.cli stats
 python -m app.cli clear-articles
 ```
 
-Команда `python -m app.cli refetch` выполняет `fetch`, `cluster` и `stats`
-последовательно.
+Команда `python -m app.cli refetch` выполняет полный workflow `fetch`, один
+проход clustering и `stats` при любом значении `auto_cluster_after_fetch`.
 
 ## Workflow управления источниками
 
