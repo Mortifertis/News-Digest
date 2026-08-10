@@ -172,8 +172,8 @@ def auto_cluster_after_fetch_enabled() -> bool:
 
 def run_refetch() -> None:
     auto_cluster = auto_cluster_after_fetch_enabled()
-    run_fetch()
-    if not auto_cluster:
+    new_articles = run_fetch()
+    if not auto_cluster or new_articles == 0:
         print(f"Clustered {run_cluster()} articles.")
     run_stats()
 
